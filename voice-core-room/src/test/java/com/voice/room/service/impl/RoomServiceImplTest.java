@@ -468,6 +468,31 @@ class RoomServiceImplTest {
         verify(settings).cached();
     }
 
+    /** 详情保留前导零，待审封面仅返回默认图，不读取在线名单。 */
+    @Test
+    void detailUsesPublicCover() {
+        defaults.setDefaultRoomCoverKey("admin/default.png");
+        var row = room(1L, COVER_KEY);
+        row.setRoomNo("0123456");
+        when(rooms.getByRoomNo("0123456")).thenReturn(row);
+        when(resources.list(eq(ImageScene.ROOM_COVER), any())).thenReturn(List.of(cover(MediaResourceStatus.REVIEWING)));
+        var result = service.detail("0123456");
+        assertEquals("0123456", result.getRoomNo());
+        assertEquals("admin/default.png", result.getCoverKey());
+        assertEquals(12, result.getSeatCount());
+        verify(store, never()).previews(any());
+    }
+
+    /** 已解散和不存在的房间对客户端返回相同错误。 */
+    @Test
+    void detailRejectsMissingOrDissolvedRooms() {
+        var row = room(1L, null);
+        row.setStatus(RoomStatus.DISSOLVED.name());
+        when(rooms.getByRoomNo("4829173")).thenReturn(row);
+        assertEquals(ErrorCode.NOT_FOUND, assertThrows(BizException.class, () -> service.detail("4829173")).errorCode());
+        assertEquals(ErrorCode.NOT_FOUND, assertThrows(BizException.class, () -> service.detail("0123456")).errorCode());
+    }
+
     @Test
     void listHidesCoverUntilPassed() {
         defaults.setDefaultRoomCoverKey("admin/default.png");

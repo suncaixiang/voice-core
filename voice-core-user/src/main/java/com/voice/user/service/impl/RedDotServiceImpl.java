@@ -41,7 +41,7 @@ public class RedDotServiceImpl implements RedDotService {
      * requested 大于 latest 时拒绝。没有这一行且 requested 为 0 时视为已读成功。
      */
     @Override
-    public RedDotSnapshot markRead(String userId, RedDotType type, long readVersion) {
+    public void markRead(String userId, RedDotType type, long readVersion) {
         RedDotType required = requireType(type);
         // 版本只增不减，负数没有对应的未读。
         if (readVersion < 0) {
@@ -54,10 +54,9 @@ public class RedDotServiceImpl implements RedDotService {
         }
         // 从未有过红点时不必插一行 0，读出来仍是已读。
         if (current.getLatestVersion() == 0 && current.getReadVersion() == 0) {
-            return current;
+            return;
         }
         redDots.markRead(userId, required.name(), readVersion, AppClock.now());
-        return get(userId, required);
     }
 
     /**

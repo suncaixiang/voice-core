@@ -21,9 +21,8 @@ public interface MomentService {
      * 发布一条动态。有图为待审核，纯文字直接审核完成。
      *
      * @param command 作者、正文和对象键
-     * @return 刚发布的动态
      */
-    MomentView publish(PublishMomentCommand command);
+    void publish(PublishMomentCommand command);
 
     /**
      * 广场。只返回审核完成、作者仍在且未注销的动态。
@@ -106,9 +105,8 @@ public interface MomentService {
      * 发表评论或回复。回复挂在一级评论下，不再嵌套。评论数只计一级。
      *
      * @param command 评论人、动态、正文和被回复的评论
-     * @return 刚发表的评论
      */
-    MomentCommentView addComment(CreateMomentCommentCommand command);
+    void addComment(CreateMomentCommentCommand command);
 
     /**
      * App 评论列表。只返回未删除评论。已删帖拒绝。

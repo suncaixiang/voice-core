@@ -65,12 +65,11 @@ class RedDotServiceImplTest {
     }
 
     @Test
-    void markReadDoesNotGoBackwards() {
-        when(mapper.getByUserAndType("1", "FOLLOWER")).thenReturn(row(5L, 3L), row(5L, 3L));
-        RedDotSnapshot snapshot = redDots.markRead("1", RedDotType.FOLLOWER, 2L);
+    void markReadDoesNotReloadSnapshot() {
+        when(mapper.getByUserAndType("1", "FOLLOWER")).thenReturn(row(5L, 3L));
+        redDots.markRead("1", RedDotType.FOLLOWER, 2L);
         verify(mapper).markRead(eq("1"), eq("FOLLOWER"), eq(2L), any());
-        assertEquals(3L, snapshot.getReadVersion());
-        assertEquals(5L, snapshot.getLatestVersion());
+        verify(mapper).getByUserAndType("1", "FOLLOWER");
     }
 
     @Test

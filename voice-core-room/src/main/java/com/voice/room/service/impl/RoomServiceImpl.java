@@ -113,6 +113,17 @@ public class RoomServiceImpl implements RoomService {
         return RoomViews.of(row, cover == null ? null : defaults.getDefaultRoomCoverKey());
     }
 
+    @Override
+    public RoomView detail(String roomNo) {
+        RoomInfoDO row = rooms.getByRoomNo(roomNo);
+        // 已解散的房间仍保留数据库记录，房外查询统一按不存在处理。
+        if (row == null || !RoomStatus.ACTIVE.matches(row.getStatus())) {
+            throw new BizException(ErrorCode.NOT_FOUND, "房间不存在");
+        }
+        // 复用客户端封面审核规则，基础资料查询不依赖在房成员快照。
+        return RoomViews.forApp(resources, settings, List.of(row)).getFirst();
+    }
+
     /**
      * 首页和发现页可筛选房间所属国家，保留没有成员的房间。
      */

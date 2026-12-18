@@ -47,7 +47,6 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 
 /**
  * 动态发布、互动和删除。图片审核结论由 {@link MomentImageReviewServiceImpl} 写回。
@@ -95,7 +94,7 @@ public class MomentServiceImpl implements MomentService {
      */
     @Override
     @Transactional
-    public MomentView publish(PublishMomentCommand command) {
+    public void publish(PublishMomentCommand command) {
         String content = MomentTexts.content(command.getContent());
         List<String> objectKeys = MomentTexts.objectKeys(command.getObjectKeys());
         if (content == null && objectKeys.isEmpty()) {
@@ -119,8 +118,6 @@ public class MomentServiceImpl implements MomentService {
         if (!reviewIds.isEmpty()) {
             reviews.runMachine(reviewIds);
         }
-        // 刚发布时作者不可能已赞。
-        return views.viewOf(row, author, images.listByMomentId(row.getId()), false);
     }
 
     /**
@@ -257,7 +254,7 @@ public class MomentServiceImpl implements MomentService {
      */
     @Override
     @Transactional
-    public MomentCommentView addComment(CreateMomentCommentCommand command) {
+    public void addComment(CreateMomentCommentCommand command) {
         String content = sensitiveWords.mask(MomentTexts.comment(command.getContent()));
         UserMomentDO moment = visibleMoment(command.getMomentId(), null);
         UserAccountDO author = requireAccount(command.getUserId());
@@ -277,7 +274,6 @@ public class MomentServiceImpl implements MomentService {
         if (hang.getParentId() == null) {
             moments.incrementCommentCount(moment.getId(), 1, now);
         }
-        return views.commentView(row, Map.of(author.getUserId(), author), views.replyAccounts(List.of(row)));
     }
 
     /**

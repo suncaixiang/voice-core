@@ -10,7 +10,7 @@ import com.voice.room.model.command.RoomSessionCommand;
 
 
 /**
- * 语音房资料、解散，以及运营背景图库。
+ * 语音房创建、资料查询和解散。
  *
  * @author scx
  */
@@ -22,6 +22,9 @@ public interface RoomService {
      * @return 新建的房间
      */
     RoomView create(CreateRoomCommand command);
+
+    /** 按七位房间号查询未解散房间的公开资料。 */
+    RoomView detail(String roomNo);
 
     /**
      * 首页和发现页共用的未解散房间列表。按创建顺序倒序，保留空房，返回公开封面、在线人数和头像。

@@ -26,9 +26,8 @@ public interface RedDotService {
      * @param userId   8 位用户号
      * @param type        红点类型
      * @param readVersion 客户端上报的已读版本
-     * @return 推进后的快照
      */
-    RedDotSnapshot markRead(String userId, RedDotType type, long readVersion);
+    void markRead(String userId, RedDotType type, long readVersion);
 
     /**
      * 取一类红点。没有这一行时两个版本都是 0。

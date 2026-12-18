@@ -286,15 +286,6 @@ public class MomentViewSupport {
         return !likedIds(viewerUserId, List.of(momentId)).isEmpty();
     }
 
-    /**
-     * 被回复用户。一级评论没有这个人。
-     *
-     * @param rows 评论
-     * @return 8 位用户号到账号
-     */
-    Map<String, UserAccountDO> replyAccounts(List<UserMomentCommentDO> commentRows) {
-        return rows.replyAccounts(commentRows);
-    }
 
     /**
      * 登录者看这一页作者的关系。未登录不查关注表。
