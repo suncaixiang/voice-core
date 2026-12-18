@@ -7,7 +7,7 @@ local room, uid, role = unpack(ARGV, 2)
 -- @include shared/emit.lua
 local p = prefix(room)
 -- 解散后的房间不再发角色事件。ready 缺失时无法判断是否为管理员，应等待缓存恢复。
-if call('HEXISTS',p..'info','closed')==1 then return 'closed' end
+if call('EXISTS',p..'closed')==1 then return 'closed' end
 if call('SISMEMBER',p..'admins','ready')==0 then return 'busy' end
 -- 左边判断当前是否在管理员集合，右边判断本次通知是否为任命。两者不符说明通知已过时。
 if (call('SISMEMBER',p..'admins',uid)==1) ~= (role=='ADMIN') then return 'ok' end

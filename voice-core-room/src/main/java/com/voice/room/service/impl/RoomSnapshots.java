@@ -33,7 +33,7 @@ final class RoomSnapshots {
     /** 同一批次校验已确认成员、当前所在房间和有效心跳。 */
     boolean online(String room, String userId) {
         var batch = atomicBatch();
-        var closed = batch.getMap(RoomRedisKeys.info(room)).containsKeyAsync("closed");
+        var closed = batch.getBucket(RoomRedisKeys.closed(room)).isExistsAsync();
         var current = batch.<String, String>getMap(RoomRedisKeys.user(userId)).getAsync("room");
         var member = batch.getMap(RoomRedisKeys.members(room)).containsKeyAsync(userId);
         var deadline = batch.<String>getScoredSortedSet(RoomRedisKeys.HEARTBEAT).getScoreAsync(userId);

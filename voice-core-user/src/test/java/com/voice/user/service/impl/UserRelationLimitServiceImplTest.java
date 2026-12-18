@@ -33,24 +33,24 @@ class UserRelationLimitServiceImplTest {
 
     @Test
     void nineHundredNinetyNineCanFollowAndOneThousandCannot() {
-        limits.assertFollowing(999);
-        BizException ex = assertThrows(BizException.class, () -> limits.assertFollowing(1000));
+        limits.current().assertFollowing(999);
+        BizException ex = assertThrows(BizException.class, () -> limits.current().assertFollowing(1000));
         assertEquals(ErrorCode.FOLLOWING_LIMIT_REACHED, ex.errorCode());
     }
 
     @Test
     void fourHundredNinetyNineCanBecomeFriendAndFiveHundredCannot() {
-        limits.assertFriend(499);
-        BizException mine = assertThrows(BizException.class, () -> limits.assertFriend(500));
+        limits.current().assertFriend(499);
+        BizException mine = assertThrows(BizException.class, () -> limits.current().assertFriend(500));
         assertEquals(ErrorCode.FRIEND_LIMIT_REACHED, mine.errorCode());
-        BizException target = assertThrows(BizException.class, () -> limits.assertTargetFriend(500));
+        BizException target = assertThrows(BizException.class, () -> limits.current().assertTargetFriend(500));
         assertEquals(ErrorCode.TARGET_FRIEND_LIMIT_REACHED, target.errorCode());
     }
 
     @Test
     void missingSettingUsesDefaults() {
         when(settings.cached()).thenReturn(new UserSettingDO());
-        assertEquals(1000, limits.followingLimit());
-        assertEquals(500, limits.friendLimit());
+        assertEquals(1000, limits.current().followingLimit());
+        assertEquals(500, limits.current().friendLimit());
     }
 }

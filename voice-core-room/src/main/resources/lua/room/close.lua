@@ -9,16 +9,16 @@ local room, limit = unpack(ARGV, 2)
 local p = prefix(room)
 -- 原子关闭并移走名单，重试只继续回收，不能重复广播。
 local pending = p..'closing'
--- HSETNX 只在首次写入 closed 时返回 1。后续调用直接处理上次留下的待清名单。
-if call('HSETNX',p..'info','closed','1')==1 then
+-- SETNX 只在首次写入 closed 时返回 1。后续调用直接处理上次留下的待清名单。
+if call('SETNX',p..'closed','1')==1 then
     if call('EXISTS',p..'members')==1 then
         -- 将正式名单原子改名为 closing，正常查询立即看不到成员，后续仍能找到待清理的用户。
         call('RENAME',p..'members',pending)
         -- 进程中断时心跳任务仍负责回收用户索引，临时名单不能永久残留。
         call('EXPIRE',pending,86400)
     end
-    -- UNLINK 先移除排序、截止时间和管理员索引的键，大集合的内存可异步释放。
-    call('UNLINK',p..'order',p..'deadlines',p..'admins')
+    -- UNLINK 先移除排序、截止时间、管理员、房主和准入方式的键，大集合的内存可异步释放。
+    call('UNLINK',p..'order',p..'deadlines',p..'admins',p..'owner',p..'access')
     call('ZREM',onlineRooms,room)
     -- 只发送一次整房解散事件，清理每个成员时不再发送单独的退出事件。
     emit(room,'','ROOM_DISSOLVED')

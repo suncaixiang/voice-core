@@ -21,6 +21,10 @@ import java.util.List;
  */
 @Mapper
 public interface RoomInfoMapper extends BaseMapper<RoomInfoDO> {
+    /** 按房间号锁定主表记录，串行执行房间变更与授权回填。 */
+    @Select("SELECT * FROM room_info WHERE room_no = #{roomNo} FOR UPDATE")
+    RoomInfoDO lock(@Param("roomNo") String roomNo);
+
     /** Redis 清理尚未完成时也禁止使用已解散房间。 */
     @Select("SELECT EXISTS(SELECT 1 FROM room_info WHERE room_no=#{roomNo} AND status='ACTIVE')")
     boolean active(@Param("roomNo") String roomNo);
@@ -33,10 +37,9 @@ public interface RoomInfoMapper extends BaseMapper<RoomInfoDO> {
     int setBackground(@Param("roomNo") String roomNo, @Param("backgroundKey") String backgroundKey,
                       @Param("now") LocalDateTime now);
 
-    /** 持有房间行锁时一并更新准入方式、摘要与授权版本。 */
+    /** 持有房间行锁时一并更新准入方式与密码摘要。 */
     @Update("""
-            UPDATE room_info SET access_type=#{access}, password_hash=#{hash},
-                password_version=password_version+1, modified=#{now}
+            UPDATE room_info SET access_type=#{access}, password_hash=#{hash}, modified=#{now}
             WHERE room_no=#{roomNo} AND status='ACTIVE'
             """)
     int changePassword(@Param("roomNo") String roomNo, @Param("access") String access,

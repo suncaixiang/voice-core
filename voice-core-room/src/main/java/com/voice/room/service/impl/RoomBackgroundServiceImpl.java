@@ -1,5 +1,14 @@
 package com.voice.room.service.impl;
 
+import com.voice.room.dao.RoomInfoMapper;
+import com.voice.room.model.RoomBackgroundView;
+import com.voice.common.bean.ObjectUtils;
+import com.voice.room.service.RoomBackgroundService;
+import com.voice.room.dataobject.RoomInfoDO;
+import com.voice.room.model.command.RoomSessionCommand;
+import com.voice.common.text.AppClock;
+import jakarta.annotation.Resource;
+import org.springframework.transaction.annotation.Transactional;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.voice.common.api.OffsetPage;
 import com.voice.common.api.PageQuery;
@@ -21,13 +30,20 @@ import java.util.List;
  *
  * @author scx
  */
-final class RoomBackgroundSupport {
+@org.springframework.stereotype.Service
+public class RoomBackgroundServiceImpl implements RoomBackgroundService {
+    /** 房间资料与当前背景。 */
+    @Resource
+    private RoomInfoMapper rooms;
+    /** 更换背景时校验操作者身份。 */
+    @Resource
+    private RoomAccessPolicy access;
     /** 图库。 */
     private final RoomBackgroundMapper backgrounds;
     /** 运营图必须已写入 media_resource。 */
     private final MediaResourceService resources;
 
-    RoomBackgroundSupport(RoomBackgroundMapper backgrounds, MediaResourceService resources) {
+    RoomBackgroundServiceImpl(RoomBackgroundMapper backgrounds, MediaResourceService resources) {
         this.backgrounds = backgrounds;
         this.resources = resources;
     }
@@ -37,12 +53,14 @@ final class RoomBackgroundSupport {
      *
      * @return 图库
      */
-    List<RoomBackgroundDO> listEnabled() {
-        return backgrounds.listEnabled();
+    @Override
+    public List<RoomBackgroundView> listEnabledBackgrounds() {
+        return ObjectUtils.convertList(backgrounds.listEnabled(), RoomBackgroundView.class);
     }
 
     /** 建房和换图共用启用状态校验，保存图库中的原始对象键。 */
-    String requireEnabledKey(String backgroundKey) {
+    @Override
+    public String requireEnabledKey(String backgroundKey) {
         RoomBackgroundDO image = backgrounds.getEnabledByObjectKey(Texts.blankToNull(backgroundKey));
         // 图库查询后图片可能已停用，不能直接信任客户端传入的键。
         if (image == null) {
@@ -57,13 +75,15 @@ final class RoomBackgroundSupport {
      * @param query 启用状态和分页
      * @return 当前页
      */
-    OffsetPage<RoomBackgroundDO> page(RoomBackgroundQuery query) {
+    @Override
+    public OffsetPage<RoomBackgroundView> pageBackgrounds(RoomBackgroundQuery query) {
         // 后台可以不带查询对象，缺省看启用和停用。
         RoomBackgroundQuery condition = query == null ? new RoomBackgroundQuery() : query;
         int pageNo = PageQuery.page(condition.getPage());
         int pageSize = PageQuery.size(condition.getSize());
         Page<RoomBackgroundDO> result = backgrounds.page(new Page<>(pageNo, pageSize), enabledFilter(condition.getEnabled()));
-        return new OffsetPage<>(result.getRecords(), result.getTotal(), pageNo, pageSize);
+        return new OffsetPage<>(ObjectUtils.convertList(result.getRecords(), RoomBackgroundView.class),
+                result.getTotal(), pageNo, pageSize);
     }
 
     /**
@@ -72,7 +92,8 @@ final class RoomBackgroundSupport {
      * @param command 名称、对象键、启用和排序
      * @return 新主键
      */
-    long create(RoomBackgroundCommand command) {
+    @Override
+    public long createBackground(RoomBackgroundCommand command) {
         RoomBackgroundDO row = RoomBackgroundRules.normalize(command);
         AdminImages.requireUploaded(resources, row.getObjectKey(), "背景图片不正确");
         backgrounds.insert(row);
@@ -85,7 +106,8 @@ final class RoomBackgroundSupport {
      * @param id      主键
      * @param command 要写入的字段
      */
-    void update(long id, RoomBackgroundCommand command) {
+    @Override
+    public void updateBackground(long id, RoomBackgroundCommand command) {
         // 没有可写字段时，不能把库里的行收成空。
         if (command == null) {
             throw new BizException(ErrorCode.BAD_REQUEST);
@@ -128,5 +150,20 @@ final class RoomBackgroundSupport {
             throw new BizException(ErrorCode.BAD_REQUEST, "启用状态不正确");
         }
         return enabled;
+    }
+
+    /** 房主或管理员更换当前房间的背景，图库记录保持不变。 */
+    @Override
+    @Transactional(transactionManager = "userTransactionManager")
+    public void setBackground(RoomSessionCommand operator, String backgroundKey) {
+        RoomInfoDO room = access.lockManagedRoom(operator);
+        String key = requireEnabledKey(backgroundKey);
+        // 同一张图重复提交仍成功，保留上一次实际修改的时间。
+        if (key.equals(room.getBackgroundKey())) {
+            return;
+        }
+        if (rooms.setBackground(room.getRoomNo(), key, AppClock.now()) == 0) {
+            throw new BizException(ErrorCode.NOT_FOUND, "房间不存在");
+        }
     }
 }

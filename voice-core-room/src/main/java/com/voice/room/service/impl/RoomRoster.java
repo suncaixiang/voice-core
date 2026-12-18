@@ -39,20 +39,21 @@ final class RoomRoster {
     /** 先获取少量特殊身份，再按这些用户号批量查询排名和进房时间。 */
     RoomMemberListView read(long offset, int limit, boolean adminsOnly) {
         var batch = redis.createBatch();
-        var info = batch.<String, String>getMap(RoomRedisKeys.info(roomNo)).readAllMapAsync();
+        var ownerId = batch.<String>getBucket(RoomRedisKeys.owner(roomNo)).getAsync();
+        var closed = batch.getBucket(RoomRedisKeys.closed(roomNo)).isExistsAsync();
         var admins = batch.<String>getSet(RoomRedisKeys.admins(roomNo)).readAllAsync();
         batch.execute();
-        String owner = info.join().get("owner");
-        checkReady(info.join(), admins.join());
+        String owner = ownerId.join();
+        checkReady(closed.join(), owner, admins.join());
         return snapshot(owner, admins.join(), offset, limit, adminsOnly);
     }
 
     /** 解散优先于缓存回填，缺少权限快照时沿用房间行锁回填机制。 */
-    private static void checkReady(Map<String, String> info, Set<String> admins) {
-        if (info.containsKey("closed")) {
+    private static void checkReady(boolean closed, String owner, Set<String> admins) {
+        if (closed) {
             throw new BizException(ErrorCode.NOT_FOUND);
         }
-        if (!info.containsKey("owner") || !admins.contains("ready")) {
+        if (owner == null || !admins.contains("ready")) {
             throw new BizException(ErrorCode.BUSY);
         }
     }
@@ -60,7 +61,8 @@ final class RoomRoster {
     /** 同槽原子批次内复核权限集合，保证成员、排名和版本来自同一时刻。 */
     private RoomMemberListView snapshot(String owner, Set<String> admins, long offset, int limit, boolean adminsOnly) {
         var batch = redis.createBatch(BatchOptions.defaults().executionMode(BatchOptions.ExecutionMode.IN_MEMORY_ATOMIC));
-        var info = batch.<String, String>getMap(RoomRedisKeys.info(roomNo)).readAllMapAsync();
+        var ownerId = batch.<String>getBucket(RoomRedisKeys.owner(roomNo)).getAsync();
+        var closed = batch.getBucket(RoomRedisKeys.closed(roomNo)).isExistsAsync();
         var current = batch.<String>getSet(RoomRedisKeys.admins(roomNo)).readAllAsync();
         String prefix = RoomRedisKeys.BASE + roomNo + ":";
         var version = batch.getAtomicLong(prefix + "version").getAsync();
@@ -79,7 +81,8 @@ final class RoomRoster {
         var window = adminsOnly ? null : order.entryRangeAsync(start, end);
         var count = adminsOnly ? null : batch.getMap(RoomRedisKeys.members(roomNo)).sizeAsync();
         batch.execute();
-        checkRoles(owner, admins, info.join(), current.join());
+        checkReady(closed.join(), ownerId.join(), current.join());
+        checkRoles(owner, admins, ownerId.join(), current.join());
         List<RoomMemberView> rows = specialMembers(owner, times, adminsOnly);
         if (adminsOnly) {
             return new RoomMemberListView(rows.size(), version.join(), rows);
@@ -89,10 +92,9 @@ final class RoomRoster {
     }
 
     /** 角色变化时由快照入口重试整次查询，避免使用过期的优先名单。 */
-    private static void checkRoles(String owner, Set<String> admins, Map<String, String> info, Set<String> current) {
-        checkReady(info, current);
-        if (!admins.equals(current) || !owner.equals(info.get("owner"))) {
-            throw new BizException(ErrorCode.BUSY);
+    private static void checkRoles(String owner, Set<String> admins, String currentOwner, Set<String> current) {
+        if (!admins.equals(current) || !owner.equals(currentOwner)) {
+            throw new BizException(ErrorCode.ROOM_LIST_CHANGED);
         }
     }
 

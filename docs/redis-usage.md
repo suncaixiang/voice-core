@@ -84,23 +84,28 @@
 
 | 键 | 类型 | 用途与回收方式 |
 |---|---|---|
-| `<r>:info`、`<r>:admins` | Hash、Set | 房主、准入方式、密码版本、关闭标记及管理员集合。ready 区分空集合和未加载，缺失时在数据库行锁内回填 |
-| `user:<u>` | Hash | 当前房间、登录编号、房间会话、RTC 编号、确认时间、准入版本。退出、切房、超时、解散时回收 |
+| `<r>:owner` | String | 房主用户号，用于判定身份和名单排序，缺失时从房间表回填 |
+| `<r>:access` | String | 公开房或密码房。切换准入方式时仅删除此键，进房申请或确认时按需回填 |
+| `<r>:closed` | String | 解散时通过 SETNX 写入 1，阻止进房、续期和重复广播。房间号不复用，保留标记 |
+| `<r>:admins` | Set | 管理员用户号和 ready 标记。授权变更只刷新该集合，空名单保留标记 |
+| `user:<u>` | Hash | 当前房间、登录编号、房间会话、RTC 编号、确认时间、验密通过标记。退出、切房、超时、解散时回收 |
 | `user:<u>:join:<login>:<requestId>` | String | 同一登录下的进房请求幂等，默认 300 秒 |
 | `<r>:members`、`<r>:order` | Hash、ZSet | 已确认成员的会话和加入时间、按加入时间排序的成员索引 |
 | `heartbeat` | ZSet | 用户维度全局截止时间。待确认默认 30 秒，确认后默认 90 秒，超时由 App 清理 |
 | `<r>:deadlines` | ZSet | 单房成员心跳截止时间，在线房间列表按有效分数统计 |
 | `online` | ZSet | 有成员的房间，统一零分，按七位房间号字典序从随机位置绕回分页 |
 | `<r>:version` | 整数 | 每次房间事件递增，供 WebSocket 去重和发现版本缺口 |
-| `<r>:password:<version>:<u>:fail`、`…:lock` | ZSet、String | 最近 1 小时失败尝试去重，第三次错误后锁定 1 小时。正确后清除失败记录，换密码用新版本隔离 |
+| `<r>:password:<u>:fail`、`…:lock` | ZSet、String | 最近 1 小时失败尝试去重，第三次错误后锁定 1 小时。锁定前输对清零，改密不影响错误次数和锁定期限 |
 | `<r>:closing` | Hash | 解散时从 members 原子改名，分批回收，最多保留 24 小时 |
 | `heartbeat:revoke` | ZSet | RTC 撤权任务，分数为下次可执行时间。每轮最多 20 条，原子领取后推迟 10 秒，成功或凭证自然过期并过缓冲期后移除 |
 
 ### 房间状态如何变化
 
-- 申请进房先核对身份、密码版本和尝试次数。房主、管理员免密。Redis 准入快照保存版本，脚本接收校验结论，不保存明文密码。待确认期间不计入成员数，确认后写入成员、排序、有效期和在线房间索引并广播。
+- 房主、准入方式和管理员名单在房间行锁内按需回填。解散时原子写入关闭标记，移除上述三个键。已确认会话和名单查询不依赖准入方式。
+- 部署时同步切换处理房间和心跳的实例。旧版与新版的准入方式和解散标记存储位置不同，避免混跑。切换前完成进行中的解散清理，旧房间信息哈希不会由新版自动删除。
+- 申请进房先核对身份、验密结果和尝试次数。房主、管理员免密。会话通过 `passwordVerified` 记录已验密，改密不影响本次确认。待确认期间不计入成员数，确认后写入成员、排序、有效期和在线房间索引并广播。
 - [RoomSessionReader](../voice-core-room/src/main/java/com/voice/room/service/impl/RoomSessionReader.java) 通过 Redisson 原子批次读取会话、已确认成员、心跳和权限。过期时立即拒绝访问，退房写入由定时任务处理。
-- WebSocket 有效心跳顺带检查用户的进房确认标记，仅在标记存在时执行独立的房间续期脚本。仅允许同一登录、已确认、未超时且未关闭的房间续期。全站在线与在房是两个独立判断。
+- 全站心跳只更新连接及在线索引。WebSocket 应答后查本机路由，无已确认房间时不发起房间 Redis 请求。房间服务独立校验房间号、登录、确认状态、关闭标记和有效期。续期被拒时重新校准该连接的路由，Redis 异常时保留路由等待下一次心跳。
 - 名单和房间卡片使用 Redisson 批量查询。普通卡片统计已确认成员，在线卡片额外按房内截止时间过滤。先取前 9 个头像候选，第二批复核顺序、成员和有效期。批次间换人可能暂时少展示头像。空房索引删除前再次原子确认。
 - [RoomCleanup](../../voice-app/voice-app-web/src/main/java/com/voice/app/module/room/RoomCleanup.java) 默认每 3 秒触发。到期候选默认每批 200 人，每轮最多 10 批并受 100 毫秒预算限制。脚本复核截止时间后退房。RTC 外部调用由工作线程执行，失败保留任务。
 - 解散先在数据库记录关闭任务，提交后关闭 Redis 房间并广播一次，随后逐批核对用户当前房间并回收旧会话，每批通过一次 `HDEL` 清除对应待处理记录。重复执行可继续回收。解散状态可从数据库确认，实时成员和撤权任务无法单靠房间资料还原。
@@ -112,8 +117,8 @@
 每项业务由独立的 `.lua` 文件执行。Java 类初始化时通过 `RedisScripts.load` 读取资源，将 `-- @include shared/文件名.lua` 声明的片段按原位置展开一次。共享片段只能定义公共逻辑，不能引用其他片段或分发多个业务操作。执行时仍是一次 Redis 脚本调用。调试时使用展开后的脚本，Redis 本身不会解析引用注释。
 
 - App 登录（4 个） [issue](../voice-core-user/src/main/resources/lua/login/issue.lua)、[refresh](../voice-core-user/src/main/resources/lua/login/refresh.lua)、[renew](../voice-core-user/src/main/resources/lua/login/renew.lua)、[revoke](../voice-core-user/src/main/resources/lua/login/revoke.lua)
-- 在线状态与房间心跳（6 个） [cleanup-expired](../voice-core-user/src/main/resources/lua/presence/cleanup-expired.lua)、[connect](../voice-core-user/src/main/resources/lua/presence/connect.lua)、[disconnect](../voice-core-user/src/main/resources/lua/presence/disconnect.lua)、[heartbeat](../voice-core-user/src/main/resources/lua/presence/heartbeat.lua)、[invalidate](../voice-core-user/src/main/resources/lua/presence/invalidate.lua)、[room-heartbeat](../voice-core-user/src/main/resources/lua/presence/room-heartbeat.lua)
-- 房间会话、成员及撤权（9 个） [admin](../voice-core-room/src/main/resources/lua/room/admin.lua)、[close](../voice-core-room/src/main/resources/lua/room/close.lua)、[confirm](../voice-core-room/src/main/resources/lua/room/confirm.lua)、[expire](../voice-core-room/src/main/resources/lua/room/expire.lua)、[invalidate-login](../voice-core-room/src/main/resources/lua/room/invalidate-login.lua)、[join](../voice-core-room/src/main/resources/lua/room/join.lua)、[leave](../voice-core-room/src/main/resources/lua/room/leave.lua)、[prune](../voice-core-room/src/main/resources/lua/room/prune.lua)、[rtc-claim](../voice-core-room/src/main/resources/lua/room/rtc-claim.lua)
+- 在线状态（5 个） [cleanup-expired](../voice-core-user/src/main/resources/lua/presence/cleanup-expired.lua)、[connect](../voice-core-user/src/main/resources/lua/presence/connect.lua)、[disconnect](../voice-core-user/src/main/resources/lua/presence/disconnect.lua)、[heartbeat](../voice-core-user/src/main/resources/lua/presence/heartbeat.lua)、[invalidate](../voice-core-user/src/main/resources/lua/presence/invalidate.lua)
+- 房间会话、成员及撤权（10 个） [admin](../voice-core-room/src/main/resources/lua/room/admin.lua)、[close](../voice-core-room/src/main/resources/lua/room/close.lua)、[confirm](../voice-core-room/src/main/resources/lua/room/confirm.lua)、[expire](../voice-core-room/src/main/resources/lua/room/expire.lua)、[heartbeat](../voice-core-room/src/main/resources/lua/room/heartbeat.lua)、[invalidate-login](../voice-core-room/src/main/resources/lua/room/invalidate-login.lua)、[join](../voice-core-room/src/main/resources/lua/room/join.lua)、[leave](../voice-core-room/src/main/resources/lua/room/leave.lua)、[prune](../voice-core-room/src/main/resources/lua/room/prune.lua)、[rtc-claim](../voice-core-room/src/main/resources/lua/room/rtc-claim.lua)
 - 后台登录（3 个） [session-issue](../../voice-admin/voice-admin-service/src/main/resources/lua/admin/session-issue.lua)、[session-renew](../../voice-admin/voice-admin-service/src/main/resources/lua/admin/session-renew.lua)、[session-revoke](../../voice-admin/voice-admin-service/src/main/resources/lua/admin/session-revoke.lua)
 
 ## 7. 消息发布与订阅
@@ -122,7 +127,7 @@
 |---|---|---|
 | `{presence}:kick` | 登录失效清理脚本 | [PresenceKickListener](../../voice-websocket/src/main/java/com/voice/websocket/presence/PresenceKickListener.java) 按用户和旧登录编号关闭对应连接 |
 | `{presence}:push` | [BizOutboxPublisherImpl](../voice-core-user/src/main/java/com/voice/user/service/impl/BizOutboxPublisherImpl.java) 经在线服务发布 | [PresencePushListener](../../voice-websocket/src/main/java/com/voice/websocket/presence/PresencePushListener.java) 向目标用户的本机连接推送 |
-| `{presence}:push:room` | 进退房、角色变更、解散脚本 | [PresenceRoomListener](../../voice-websocket/src/main/java/com/voice/websocket/presence/PresenceRoomListener.java) 按房间和事件版本广播。缺版本或重新订阅时由 [RoomRouteSynchronizer](../../voice-websocket/src/main/java/com/voice/websocket/presence/RoomRouteSynchronizer.java) 读取房间用户索引恢复路由 |
+| `{presence}:push:room` | 进退房、角色变更、解散脚本 | [PresenceRoomListener](../../voice-websocket/src/main/java/com/voice/websocket/presence/PresenceRoomListener.java) 按房间和事件版本广播。版本跳跃时仅校准该房间的 Redis 成员和本机路由，重新订阅时由 [RoomRouteSynchronizer](../../voice-websocket/src/main/java/com/voice/websocket/presence/RoomRouteSynchronizer.java) 读取房间用户索引恢复路由 |
 
 业务 Outbox 在数据库保存待发布记录，事务提交后投递，失败可重试。发布成功只能说明发布动作完成，不能确认终端收到。频道不保存可重放的消息历史，房间路由恢复也不会补发全部历史事件。
 
@@ -143,7 +148,7 @@
 |---|---|---|
 | 高 | 实例隔离、内存淘汰和恢复 | 缓存、会话、在线索引与撤权队列的数据价值不同。核对生产 maxmemory、淘汰策略、持久化及故障切换。丢失会话可能要求重新登录，丢失房间索引需要重新进房，丢失撤权队列可能延迟回收 RTC 权限 |
 | 高 | 各服务连接目标和频道 | App、Admin、WebSocket 需要在共享业务上指向一致的数据及前缀。Redis Pub/Sub 不按数据库编号隔离，跨环境仅切换 database 无法隔离频道。房间键前缀固定，优先核对实例边界 |
-| 高 | 部署拓扑 | 现有代码使用单服务器模式和单节点 TIME。心跳脚本同时访问 `{presence}:`、`auth:app:` 和 `{rooms}:`，直接切换 Cluster 会有跨槽风险。`{rooms}` 集中在同一槽，也需要评估热点 |
+| 高 | 部署拓扑 | 现有代码使用单服务器模式和单节点 TIME。全站心跳脚本同时访问 `{presence}:` 和 `auth:app:`，直接切换 Cluster 会有跨槽风险。`{rooms}` 集中在同一槽，也需要评估热点 |
 | 中 | 心跳成本和清理积压 | 监控 P95/P99、慢脚本、各到期集合中已过期的数量、RTC 最老待执行时间。结合清理积压和慢日志调整 `cleanup-batch-size`、`cleanup-max-batches`、`cleanup-budget-ms` |
 | 中 | 无固定 TTL 的索引 | 关注长期增长的房间 info、version、在线排序和任务游标。区分常驻版本、关闭标记和异常残留，不能统一删除 |
 | 中 | 鉴权和列表往返 | 默认按 5 分钟间隔续期，在线查询另取 Redis 时间，房间预览分两批读取。先按接口测量调用次数和延迟，再决定是否调整续期频率或批次 |

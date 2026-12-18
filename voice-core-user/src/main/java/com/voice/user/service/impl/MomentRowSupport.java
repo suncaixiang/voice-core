@@ -53,7 +53,7 @@ public class MomentRowSupport {
      * @author scx
      */
     record MomentRows(List<UserMomentDO> rows, Map<String, UserAccountDO> authors,
-                      Map<Long, List<UserMomentImageDO>> images, long total, int page, int size) {
+                      Map<Long, List<MomentImageView>> images, long total, int page, int size) {
     }
 
     /**
@@ -132,9 +132,15 @@ public class MomentRowSupport {
         if (momentImages == null || momentImages.isEmpty()) {
             return List.of();
         }
-        String defaultKey = userSettings.defaultImage(ImageScene.MOMENT, null);
+        // 一批图片仅在首次遇到非通过状态时加载默认图，空配置也只读一次。
+        String defaultKey = null;
+        boolean loaded = false;
         List<MomentImageView> items = new ArrayList<>(momentImages.size());
         for (UserMomentImageDO image : momentImages) {
+            if (!loaded && !MomentImageStatus.PASSED.matches(image.getStatus())) {
+                defaultKey = userSettings.defaultImage(ImageScene.MOMENT, null);
+                loaded = true;
+            }
             MomentImageView item = new MomentImageView();
             item.setSort(image.getSort());
             item.setStatus(image.getStatus());
@@ -191,11 +197,13 @@ public class MomentRowSupport {
         return MomentImageStatus.PASSED.matches(image.getStatus()) ? image.getObjectKey() : defaultKey;
     }
 
-    private Map<Long, List<UserMomentImageDO>> groupImages(List<Long> momentIds) {
-        Map<Long, List<UserMomentImageDO>> grouped = new ConcurrentHashMap<>();
+    private Map<Long, List<MomentImageView>> groupImages(List<Long> momentIds) {
+        Map<Long, List<MomentImageView>> grouped = new ConcurrentHashMap<>();
         // 一张动态有多张图，按动态主键归堆，组装列表时不用再按帖过滤。
-        for (UserMomentImageDO image : images.listByMomentIds(momentIds)) {
-            grouped.computeIfAbsent(image.getMomentId(), key -> new ArrayList<>()).add(image);
+        List<UserMomentImageDO> batch = images.listByMomentIds(momentIds);
+        List<MomentImageView> views = imageViews(batch);
+        for (int i = 0; i < batch.size(); i++) {
+            grouped.computeIfAbsent(batch.get(i).getMomentId(), key -> new ArrayList<>()).add(views.get(i));
         }
         return grouped;
     }

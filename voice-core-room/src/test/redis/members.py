@@ -38,10 +38,13 @@ def run(op, user='1', room='a', session='first', login='device', start='0', size
 
 try:
     for room in ('a', 'b'):
-        redis('hset', base+room+':info', 'owner', '3', 'access', 'OPEN')
+        redis('mset', base+room+':owner', '3', base+room+':access', 'OPEN')
         redis('sadd', base+room+':admins', 'ready', '2')
     # 密码房沿用成员快照。锁定与切房必须在一次脚本内完成。
-    redis('hset', base+'a:info','access','PASSWORD','passwordVersion','1')
+    # 公开房申请尚未验密，转为密码房后需要补验。
+    run('join','7')
+    redis('set', base+'a:access','PASSWORD')
+    assert run('confirm','7') == 'password-required'
     assert run('join', '2')['roomRole'] == 'ADMIN'
     assert run('join', '3')['roomRole'] == 'OWNER'
     run('leave','2')
@@ -49,37 +52,45 @@ try:
     run('join','6',room='b')
     run('confirm','6',room='b')
     assert run('join','6') == 'password-required'
-    assert run('join','6',proof='pass:0') == 'password-required'
-    assert run('join','6',request='one',proof='fail:1') == 'incorrect:2'
-    assert run('join','6',request='one',proof='fail:1') == 'incorrect:2'
-    assert run('join','6',request='two',login='second',proof='fail:1') == 'incorrect:1'
-    assert run('join','6',request='three',proof='fail:1') == 'locked:3600'
-    assert run('join','6',proof='pass:1').startswith('locked:')
-    assert run('join','7',proof='pass:1')['confirmed'] is False
-    redis('hset',base+'a:info','passwordVersion','2')
-    assert run('confirm','7') == 'password-required'
-    assert run('join','6',request='first',proof='pass:2')['sessionId'] == 'first'
+    assert run('join','6',request='one',proof='fail') == 'incorrect:2'
+    assert run('join','6',request='one',proof='fail') == 'incorrect:2'
+    # 改密前已错一次，改密后跨设备再错一次只剩一次机会。
+    assert run('join','6',request='two',login='second',proof='fail') == 'incorrect:1'
+    assert run('join','6',request='three',proof='fail') == 'locked:3600'
+    assert run('join','6',proof='pass').startswith('locked:')
+    assert run('join','7',proof='pass')['confirmed'] is False
+    # 缩短测试锁的剩余时间，验证再次改密既不解除锁定也不重置倒计时。
+    lock = base+'a:password:6:lock'
+    assert redis('pexpire',lock,'60000') == '1'
+    # 仅改密时无需刷新准入信息，原申请的重试和确认仍有效。
+    assert run('join','7',session='retry',proof='fail')['sessionId'] == 'first'
+    assert run('confirm','7')['confirmed']
+    run('leave','7')
+    assert run('join','7') == 'password-required'
+    locked = run('join','6',proof='pass')
+    assert locked.startswith('locked:') and 0 < int(locked.split(':')[1]) <= 60
+    redis('del',lock)
+    assert run('join','6',request='first',proof='pass')['sessionId'] == 'first'
     assert run('join','6',request='first')['sessionId'] == 'first'
     assert run('confirm','6')['confirmed']
-    redis('hset',base+'a:info','passwordVersion','3')
     run('leave','6')
     # 滚动窗口只移除超过一小时的错误，成功后清零。
-    failures = base+'a:password:3:7:fail'
+    failures = base+'a:password:7:fail'
     redis('zadd',failures,'1','old')
-    assert run('join','7',session='a',proof='fail:3') == 'incorrect:2'
-    assert run('join','7',session='b',proof='pass:3')['sessionId'] == 'b'
+    assert run('join','7',session='a',proof='fail') == 'incorrect:2'
+    assert run('join','7',session='b',proof='pass')['sessionId'] == 'b'
     assert redis('exists',failures) == '0'
     run('leave','7',session='b')
     # 并发输错最多返回两次剩余提示，其余均已锁定。
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=5) as pool:
-        results = list(pool.map(lambda n: run('join','7',session=str(n),proof='fail:3'), range(5)))
+        results = list(pool.map(lambda n: run('join','7',session=str(n),proof='fail'), range(5)))
     assert results.count('incorrect:2') == results.count('incorrect:1') == 1
     assert sum(value.startswith('locked:') for value in results) == 3
     redis('del',base+'a:version',base+'b:version')
-    redis('hdel', base+'a:info','access')
+    redis('del', base+'a:access')
     assert run('join') == 'busy'
-    redis('hset', base+'a:info','access','OPEN')
+    redis('set', base+'a:access','OPEN')
     assert redis('hlen',base+'a:members') == '0'
     pending = run('join', request='one')
     assert redis('hexists',base+'a:members','1') == '0'
@@ -126,9 +137,20 @@ try:
     assert redis('hlen',base+'a:members') == '2'
     version = int(redis('get',base+'a:version'))
     assert run('close',size='1') == 'more'
+    assert redis('get',base+'a:closed') == '1'
+    assert redis('exists',base+'a:owner',base+'a:access',base+'a:admins') == '0'
+    assert run('admin') == 'closed'
     # 模拟解散两批之间切房，旧房待清名单不能把新会话踢掉。
     remaining = redis('hkeys',base+'a:closing')
     assert remaining in ('3','5')
+    # 分批清理期间用户索引仍在，心跳也不能让已解散房间重新上线。
+    beat = resources / 'heartbeat.lua'
+    login = redis('hget',base+'user:'+remaining,'login')
+    deadline = redis('zscore',base+'heartbeat',remaining)
+    assert deadline and login
+    redis('eval',beat.read_text(),'1',base,remaining,login,'120000','a')
+    assert redis('zscore',base+'heartbeat',remaining) == deadline
+    assert redis('zscore',base+'online','a') == ''
     run('join',remaining,room='b',session='moved')
     assert run('confirm',remaining,room='b',session='moved')['confirmed']
     assert run('close',size='1') == 'ok'
@@ -141,10 +163,10 @@ try:
     print('room member lifecycle passed')
 finally:
     for room in ('a','b'):
-        for suffix in ('info','admins','members','order','version'):
+        for suffix in ('owner','access','closed','admins','members','order','version'):
             redis('del',base+room+':'+suffix)
-    redis('del',base+'a:password:1:6:lock',base+'a:password:3:7:lock',base+'user:6:join:device:first')
-    redis('del',base+'a:password:1:6:fail',base+'a:password:3:7:fail',base+'online',base+'a:deadlines',base+'b:deadlines')
+    redis('del',base+'a:password:6:lock',base+'a:password:7:lock',base+'user:6:join:device:first')
+    redis('del',base+'a:password:6:fail',base+'a:password:7:fail',base+'online',base+'a:deadlines',base+'b:deadlines')
     for user in ('1','2','3','4','5','6','7'):
         redis('del',base+'user:'+user)
     redis('del',base+'user:1:join:device:one',base+'user:1:join:device:two')

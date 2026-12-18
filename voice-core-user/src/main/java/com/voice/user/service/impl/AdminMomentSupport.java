@@ -1,11 +1,11 @@
 package com.voice.user.service.impl;
 
+import com.voice.user.model.MomentImageView;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.voice.common.api.OffsetPage;
 import com.voice.user.dataobject.UserAccountDO;
 import com.voice.user.dataobject.UserMomentCommentDO;
 import com.voice.user.dataobject.UserMomentDO;
-import com.voice.user.dataobject.UserMomentImageDO;
 import com.voice.user.model.AdminMomentCommentView;
 import com.voice.user.model.AdminMomentView;
 import jakarta.annotation.Resource;
@@ -73,14 +73,14 @@ public class AdminMomentSupport {
     /**
      * 只带动态本身。不查点赞表和关注表。
      */
-    AdminMomentView viewOf(UserMomentDO row, UserAccountDO author, List<UserMomentImageDO> momentImages) {
+    AdminMomentView viewOf(UserMomentDO row, UserAccountDO author, List<MomentImageView> momentImages) {
         AdminMomentView view = row.clone(AdminMomentView.class);
         // 作者缺失时覆盖复制的原始用户号，避免显示失效账号。
         view.setUserId(author == null ? null : author.getUserId());
         if (author != null) {
             view.setNickname(author.getNickname());
         }
-        view.setImages(rows.imageViews(momentImages));
+        view.setImages(momentImages);
         return view;
     }
 

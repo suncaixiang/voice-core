@@ -1,5 +1,6 @@
 package com.voice.room.service.impl;
 
+import com.voice.room.dao.RoomInfoMapper;
 import com.voice.common.error.BizException;
 import com.voice.common.error.ErrorCode;
 import com.voice.room.dao.RoomAdminMapper;
@@ -15,7 +16,10 @@ import org.springframework.transaction.support.TransactionTemplate;
  */
 @org.springframework.stereotype.Component
 class RoomMemberSnapshot {
-    /** 房间行锁及管理员关联。 */
+    /** 房间主表负责锁定单个房间。 */
+    @Resource
+    private RoomInfoMapper rooms;
+    /** 管理员关系。 */
     @Resource
     private RoomAdminMapper relations;
     /** 事务结束时释放房间行锁。 */
@@ -25,31 +29,60 @@ class RoomMemberSnapshot {
     @Resource
     private RoomMemberStore store;
 
-    /** 热路径直接执行 Lua，仅在缓存未就绪时加锁回填并重试一次。 */
+    /** 进房申请与确认需要准入方式。 */
+    <T> T admit(String roomNo, java.util.function.Supplier<T> action) {
+        return retry(action, () -> load(roomNo, true));
+    }
+
+    /** 已确认会话和名单只依赖房主及管理员身份。 */
     <T> T read(String roomNo, java.util.function.Supplier<T> action) {
+        return retry(action, () -> load(roomNo, false));
+    }
+
+    /** 快照变化或缓存未就绪时最多重试一次。 */
+    private <T> T retry(java.util.function.Supplier<T> action, Runnable reload) {
         try {
             return action.get();
         } catch (BizException ex) {
-            if (ex.errorCode() != ErrorCode.BUSY) {
+            // 读取期间角色已变化时直接重读，只有确实缺少缓存才进入行锁回填。
+            if (ex.errorCode() == ErrorCode.BUSY) {
+                reload.run();
+            } else if (ex.errorCode() != ErrorCode.ROOM_LIST_CHANGED) {
                 throw ex;
             }
-            load(roomNo);
             return action.get();
         }
     }
 
-    /**
-     * 与房主变更管理员使用同一把锁，防止缓存回填覆盖并发撤销。
-     */
-    void load(String roomNo) {
-        if (!store.ready(roomNo)) {
+    /** 在同一房间行锁内补齐本次操作缺失的键。 */
+    private void load(String roomNo, boolean admission) {
+        transactions.executeWithoutResult(tx -> {
+            RoomInfoDO row = lock(roomNo);
+            // 等待行锁时其他请求可能已经回填，禁止用旧值覆盖并发变更。
+            if (!store.ownerReady(roomNo)) {
+                store.cacheOwner(roomNo, row.getOwnerUserId());
+            }
+            if (admission && !store.accessReady(roomNo)) {
+                store.cacheAccess(roomNo, row.getAccessType());
+            }
+            loadAdminsIfMissing(roomNo);
+        });
+    }
+
+    /** 管理员变更提交后只刷新管理员名单。 */
+    void loadAdmins(String roomNo) {
+        if (!store.adminsReady(roomNo)) {
             transactions.executeWithoutResult(tx -> {
-                RoomInfoDO row = lock(roomNo);
-                // 进锁后再看一次，避免重复回填。
-                if (!store.ready(roomNo)) {
-                    store.cache(row, relations.admins(roomNo));
-                }
+                lock(roomNo);
+                loadAdminsIfMissing(roomNo);
             });
+        }
+    }
+
+    /** 在房间行锁内复核名单，避免重复查询数据库。 */
+    private void loadAdminsIfMissing(String roomNo) {
+        if (!store.adminsReady(roomNo)) {
+            store.cacheAdmins(roomNo, relations.admins(roomNo));
         }
     }
 
@@ -57,7 +90,7 @@ class RoomMemberSnapshot {
      * 锁定未解散的房间，串行校验管理员名额。
      */
     RoomInfoDO lock(String roomNo) {
-        RoomInfoDO row = relations.lock(roomNo);
+        RoomInfoDO row = rooms.lock(roomNo);
         if (row == null || !RoomStatus.ACTIVE.matches(row.getStatus())) {
             throw new BizException(ErrorCode.NOT_FOUND, "房间不存在");
         }

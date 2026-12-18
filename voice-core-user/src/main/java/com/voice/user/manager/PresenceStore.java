@@ -3,7 +3,6 @@ package com.voice.user.manager;
 import com.voice.common.error.BizException;
 import com.voice.common.error.ErrorCode;
 import com.voice.infrastructure.config.VoiceProperties;
-import com.voice.infrastructure.redis.RoomRedisKeys;
 import com.voice.user.model.PresenceConnectResult;
 import com.voice.user.model.PresenceDisconnectResult;
 import com.voice.user.model.PresenceHeartbeatResult;
@@ -48,14 +47,12 @@ public class PresenceStore {
     /** 已断开或已换登录的连接禁止通过心跳恢复。 */
     public PresenceHeartbeatResult heartbeat(String userId, String sessionId, String connectionId) {
         String raw = storage.eval(PresenceScripts.HEARTBEAT, List.of(storage.usersKey(), storage.connectionsKey(userId),
-                storage.connKey(connectionId), storage.accountSessionKey(userId), storage.orderKey(), storage.sequenceKey(),
-                RoomRedisKeys.user(userId)), userId, sessionId, connectionId,
+                storage.connKey(connectionId), storage.accountSessionKey(userId), storage.orderKey(), storage.sequenceKey()), userId, sessionId, connectionId,
                 Long.toString(storage.ttlMillis()));
         if ("REJECT".equals(storage.status(raw))) {
             return PresenceHeartbeatResult.reject();
         }
-        String[] parts = checked(raw, 3);
-        return new PresenceHeartbeatResult(true, storage.number(parts[1]), "1".equals(parts[2]));
+        return PresenceHeartbeatResult.ok(storage.number(checked(raw, 2)[1]));
     }
 
     /** 只移除目标连接，避免影响同账号其他连接。 */

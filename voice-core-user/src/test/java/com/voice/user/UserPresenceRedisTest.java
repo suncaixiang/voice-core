@@ -4,7 +4,6 @@ import com.voice.common.error.BizException;
 import com.voice.common.error.ErrorCode;
 import com.voice.infrastructure.config.RedisConfig;
 import com.voice.infrastructure.config.VoiceProperties;
-import com.voice.infrastructure.redis.RoomRedisKeys;
 import com.voice.user.dao.UserAccountMapper;
 import com.voice.user.dto.ClientStamp;
 import com.voice.user.manager.LoginSessions;
@@ -171,29 +170,8 @@ class UserPresenceRedisTest {
         Thread.sleep(200);
         PresenceHeartbeatResult beat = presence.heartbeat(ACCOUNT_ID, issued.sessionId(), connected.connectionId());
         assertTrue(beat.accepted());
-        assertFalse(beat.roomJoined());
         assertTrue(beat.expireAt() >= connected.expireAt());
         assertTrue(presence.isOnline(ACCOUNT_ID));
-    }
-
-    /** 同一连接从待确认到进房再到退房，按 Redis 中的实时状态决定是否续房。 */
-    @Test
-    void heartbeatTracksRoomConfirmation() {
-        // 房间索引使用固定前缀，使用独立测试编号避免接触实际用户的房间状态。
-        String userId = "it-" + UUID.randomUUID();
-        String login = sessions.issue(userId, CLIENT).sessionId();
-        String connection = presence.connect(userId, login, "instance-a").connectionId();
-        var index = redis.<String, String>getMap(RoomRedisKeys.user(userId));
-        try {
-            index.fastPut("login", login);
-            assertFalse(presence.heartbeat(userId, login, connection).roomJoined());
-            index.fastPut("joined", "1");
-            assertTrue(presence.heartbeat(userId, login, connection).roomJoined());
-            index.fastRemove("joined");
-            assertFalse(presence.heartbeat(userId, login, connection).roomJoined());
-        } finally {
-            index.delete();
-        }
     }
 
     /** 真实 Redis 下，失败批次不得推进进度，成功后可由另一轮接续。 */

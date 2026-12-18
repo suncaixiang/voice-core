@@ -26,7 +26,7 @@
 
 **connect**：校验 `auth:app:user:{userId}` 仍是本次 sessionId。清掉已到期连接后 ZADD 新连接，写 Hash，用户 score 取连接 ZSET 最大值。连接集从空变为非空时返回 `BECAME_ONLINE`，写 `last_online_at`。
 
-**heartbeat**：Hash 里的 userId、sessionId 必须与本次一致；连接仍在 ZSET 且 score≥now；当前登录会话仍是这个 sessionId。任一失败返回 `REJECT`，不 ZADD。成功则刷新该连接 score 和用户 max score。顺带读取 `{rooms}:user:<userId>` 的 `joined` 字段是否存在，未确认进房就跳过房间续期。存在时再由独立脚本复核登录、房间、确认状态、关闭标记和截止时间。判断不依赖本机路由，客户端 ping 和 pong 保持不变。
+**heartbeat**：Hash 里的 userId、sessionId 必须与本次一致；连接仍在 ZSET 且 score≥now；当前登录会话仍是这个 sessionId。任一失败返回 `REJECT`，不 ZADD。成功则刷新该连接 score 和用户 max score。全站心跳不读写房间数据。WebSocket 回复 pong 后，仅对已有确认路由的连接调用房间服务。房间脚本独立复核登录、房间号、确认状态、关闭标记和截止时间。
 
 **disconnect**：只 ZREM 当前 connectionId，删对应 Hash。找不到成员则空操作。连接集为空则从全局集合去掉，返回 `BECAME_OFFLINE` 写 `last_offline_at`。禁止按用户删掉全部连接，除非 logout/顶号。
 

@@ -25,7 +25,6 @@ CREATE TABLE IF NOT EXISTS room_info (
   background_key  VARCHAR(128) NULL COMMENT '背景图对象键。从图库抄来，空则客户端用默认图',
   country_code    CHAR(2)      NOT NULL COMMENT '国家 ISO alpha2。创建时抄房主，资料更新时同步',
   password_hash   VARCHAR(72)  NULL COMMENT '房间密码摘要，公开房为空',
-  password_version BIGINT NOT NULL DEFAULT 0 COMMENT '房间密码授权版本',
   access_type     VARCHAR(16)  NOT NULL COMMENT 'OPEN公开、PASSWORD密码房',
   seat_count      TINYINT      NOT NULL DEFAULT 12 COMMENT '麦位数，仅 2/6/12/24',
   seat_mode       VARCHAR(16)  NOT NULL DEFAULT 'FREE' COMMENT 'FREE自由上麦、QUEUE排麦',

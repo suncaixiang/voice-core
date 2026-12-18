@@ -53,7 +53,7 @@ class RoomAccessPolicy {
     }
 
     /**
-     * 未完成资料的游客可旁听，其他未完成资料的账号不可进房。密码准入由进房脚本按当前角色和版本复核。
+     * 未完成资料的游客可旁听，其他未完成资料的账号不可进房。密码准入由进房脚本按当前角色和验密结果判断。
      */
     void requireAccess(String roomNo, RoomSessionCommand command) {
         if (!rooms.active(roomNo)) {
@@ -83,7 +83,7 @@ class RoomAccessPolicy {
         // 等待行锁期间可能已离房或被撤权，不能沿用请求入口的角色。
         RoomRole role = store.verify(room.getRoomNo(), operator).roomRole();
         boolean owner = role == RoomRole.OWNER && room.getOwnerUserId().equals(operator.userId());
-        boolean admin = role == RoomRole.ADMIN && relations.admins(room.getRoomNo()).contains(operator.userId());
+        boolean admin = role == RoomRole.ADMIN && relations.isAdmin(room.getRoomNo(), operator.userId());
         if (!AccountType.REGULAR.matches(operator.accountType()) || !AccountStatus.NORMAL.matches(operator.status())
                 || !(owner || admin)) {
             throw new BizException(ErrorCode.ROOM_PERMISSION_DENIED);

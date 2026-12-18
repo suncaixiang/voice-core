@@ -2,7 +2,6 @@ package com.voice.user.service.impl;
 
 import com.voice.common.text.AppClock;
 import com.voice.infrastructure.config.VoiceProperties;
-import com.voice.infrastructure.redis.RedisScripts;
 import com.voice.user.dao.UserAccountMapper;
 import com.voice.user.manager.LoginSessions;
 import com.voice.user.manager.PresenceStore;
@@ -30,9 +29,6 @@ import java.util.concurrent.TimeUnit;
  */
 @Service
 public class UserPresenceServiceImpl implements UserPresenceService {
-    /** 与进房确认共用心跳有效期。 */
-    @org.springframework.beans.factory.annotation.Value("${voice.room.member-ttl-ms:90000}")
-    private long memberTtl = 90000L;
     /** Redis。 */
     @Resource
     private RedissonClient redis;
@@ -50,9 +46,6 @@ public class UserPresenceServiceImpl implements UserPresenceService {
     private OnlineUserListSupport onlineList;
     /** 在线状态 Redis。 */
     private PresenceStore store;
-    /** 只续期同一登录会话已确认且未过期的房间。 */
-    private static final String ROOM_BEAT = RedisScripts.load("presence/room-heartbeat.lua");
-
     /**
      * 装载在线状态 Redis。
      */
@@ -73,11 +66,7 @@ public class UserPresenceServiceImpl implements UserPresenceService {
 
     @Override
     public PresenceHeartbeatResult heartbeat(String userId, String sessionId, String connectionId) {
-        PresenceHeartbeatResult result = store.heartbeat(userId, sessionId, connectionId);
-        if (result.accepted() && result.roomJoined()) {
-            RedisScripts.number(redis, ROOM_BEAT, List.of(com.voice.infrastructure.redis.RoomRedisKeys.BASE), userId, sessionId, Long.toString(memberTtl));
-        }
-        return result;
+        return store.heartbeat(userId, sessionId, connectionId);
     }
 
     @Override

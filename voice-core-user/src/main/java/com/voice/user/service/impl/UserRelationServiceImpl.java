@@ -1,5 +1,6 @@
 package com.voice.user.service.impl;
 
+import com.voice.user.model.RelationLimits;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.voice.common.api.CursorPages;
 import com.voice.common.error.BizException;
@@ -159,14 +160,16 @@ public class UserRelationServiceImpl implements UserRelationService {
         int friendDelta = reverseEdge ? sign : 0;
         // 关注人改关注数，被关注人改粉丝数。
         UserStatisticsView fromCounts = stats.countsForChange(fromId, sign, 0L, friendDelta);
+        // 取关无需加载上限，互关双方共享同一份配置。
+        RelationLimits snapshot = following ? limits.current() : null;
         if (following) {
-            limits.assertFollowing(fromCounts.getFollowingCount());
+            snapshot.assertFollowing(fromCounts.getFollowingCount());
         }
         UserStatisticsView toCounts = stats.countsForChange(toId, 0, sign, friendDelta);
         // 这次会变成好友时，双方好友上限都要过。取关、移除粉丝不卡上限。
         if (following && reverseEdge) {
-            limits.assertFriend(fromCounts.getFriendCount());
-            limits.assertTargetFriend(toCounts.getFriendCount());
+            snapshot.assertFriend(fromCounts.getFriendCount());
+            snapshot.assertTargetFriend(toCounts.getFriendCount());
         }
 
         LocalDateTime now = AppClock.now();

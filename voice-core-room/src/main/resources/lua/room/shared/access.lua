@@ -4,22 +4,21 @@
 local key = index(uid)
 local p = prefix(room)
 -- 进房和确认在写入前读取同一份用户和准入快照。
-local state = call('HMGET',key,'room','login','sid','joined','passwordVersion')
--- HMGET 按给定顺序返回字段，缺失项为 false。joined 有值表示已经确认，oldVersion 是申请时的密码版本。
-local old, oldLogin, oldSid, joined, oldVersion = unpack(state)
+local state = call('HMGET',key,'room','login','sid','joined','passwordVerified')
+-- joined 表示已经确认，verified 表示本次申请已通过验密。缺失字段由 Redis 返回 false。
+local old, oldLogin, oldSid, joined, verified = unpack(state)
 -- 同一账号可能已换设备。只有房间和登录都一致时，才有资格继续核对是否能复用会话。
 local same = old==room and oldLogin==login
--- info 的四项依次对应房主、准入方式、当前密码版本和解散标记。解散标记优先于缓存完整性检查。
-local info = call('HMGET',p..'info','owner','access','passwordVersion','closed')
-if info[4] then return 'closed' end
+-- 房间解散标记优先于缓存完整性检查。
+local owner, access, closed = unpack(call('MGET',p..'owner',p..'access',p..'closed'))
+if closed then return 'closed' end
 -- 管理员集合即使无人也应有 ready 标记。缺少标记表示缓存还未准备好，不能按普通成员放行。
-if not info[1] or not info[2] or call('SISMEMBER',p..'admins','ready')==0 then return 'busy' end
--- 只识别公开房和密码房。未知准入方式或密码房缺少版本时，无法安全判断权限。
-if info[2]~='OPEN' and info[2]~='PASSWORD' then return 'denied' end
-local protected = info[2]=='PASSWORD'
-if protected and not info[3] then return 'denied' end
+if not owner or not access or call('SISMEMBER',p..'admins','ready')==0 then return 'busy' end
+-- 只识别公开房和密码房，未知准入方式拒绝进入。
+if access~='OPEN' and access~='PASSWORD' then return 'denied' end
+local protected = access=='PASSWORD'
 -- 先判房主，再判管理员。其余用户沿用入口传入的普通成员或游客身份。
-if info[1]==uid then role='OWNER'
+if owner==uid then role='OWNER'
 elseif call('SISMEMBER',p..'admins',uid)==1 then role='ADMIN' end
 
 -- 进房和确认共用实时身份与返回结构。

@@ -8,12 +8,7 @@ CREATE TABLE IF NOT EXISTS room_setting (
   default_seat_count     TINYINT      NOT NULL DEFAULT 12 COMMENT '默认麦位数，2、6、12 或 24',
   created                DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间，UTC+3',
   modified               DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间，UTC+3',
-  PRIMARY KEY (id),
-  CONSTRAINT chk_room_setting_singleton CHECK (id = 1),
-  CONSTRAINT chk_room_setting_admin_positive CHECK (admin_limit >= 1),
-  CONSTRAINT chk_room_setting_seat_count CHECK (default_seat_count IN (2,6,12,24)),
-  CONSTRAINT chk_room_setting_seat_mode CHECK (default_seat_mode IN ('FREE','QUEUE')),
-  CONSTRAINT chk_room_setting_queue_mode CHECK (default_queue_mode IN ('AUTO','MANUAL'))
+  PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT '房间全局设置';
 
 INSERT INTO room_setting (id)

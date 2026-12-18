@@ -1,6 +1,5 @@
 package com.voice.room.dao;
 
-import com.voice.room.dataobject.RoomInfoDO;
 import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
@@ -16,9 +15,13 @@ import java.util.List;
  */
 @Mapper
 public interface RoomAdminMapper {
-    /** 锁定对应房间，保护管理员名额。 */
-    @Select("SELECT * FROM room_info WHERE room_no = #{roomNo} FOR UPDATE")
-    RoomInfoDO lock(@Param("roomNo") String roomNo);
+    /** 按唯一键做当前读，权限复核只锁定操作人的管理员记录。 */
+    @Select("SELECT EXISTS(SELECT 1 FROM room_admin WHERE room_no=#{roomNo} AND user_id=#{userId} FOR UPDATE)")
+    boolean isAdmin(@Param("roomNo") String roomNo, @Param("userId") String userId);
+
+    /** 调用方已持有房间行锁，新增管理员时只统计当前房间名额。 */
+    @Select("SELECT COUNT(*) FROM room_admin WHERE room_no=#{roomNo} FOR UPDATE")
+    int countAdmins(@Param("roomNo") String roomNo);
 
     /** 读取最新管理员用户号，避免事务快照过期。 */
     @Select("SELECT user_id FROM room_admin WHERE room_no = #{roomNo} FOR UPDATE")

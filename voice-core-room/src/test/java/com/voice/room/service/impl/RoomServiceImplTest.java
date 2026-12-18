@@ -1,5 +1,6 @@
 package com.voice.room.service.impl;
 
+import com.voice.room.service.RoomLifecycleService;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.voice.common.api.PageResult;
 import com.voice.common.error.BizException;
@@ -16,7 +17,7 @@ import com.voice.room.dao.RoomInfoMapper;
 import com.voice.room.dao.RoomAdminMapper;
 import com.voice.room.enums.RoomRole;
 import com.voice.room.model.RoomSessionView;
-import com.voice.room.service.RoomMemberService;
+import com.voice.room.service.RoomSessionService;
 import com.voice.room.dataobject.RoomBackgroundDO;
 import com.voice.room.dataobject.RoomInfoDO;
 import com.voice.room.enums.RoomStatus;
@@ -65,8 +66,10 @@ class RoomServiceImplTest {
     private static final String BACKGROUND_KEY = "admin/20261215/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.jpg";
 
     /** 解散前核验房间锁和房主会话。 */
+    private final RoomLifecycleService lifecycle = mock(RoomLifecycleService.class);
+    private RoomBackgroundServiceImpl gallery;
     private final RoomAdminMapper roomLocks = mock(RoomAdminMapper.class);
-    private final RoomMemberService members = mock(RoomMemberService.class);
+    private final RoomSessionService members = mock(RoomSessionService.class);
     private final RoomInfoMapper rooms = mock(RoomInfoMapper.class);
     private final RoomBackgroundMapper backgrounds = mock(RoomBackgroundMapper.class);
     /** 模拟本页房间的已确认人数和头像候选。 */
@@ -85,16 +88,18 @@ class RoomServiceImplTest {
 
     @BeforeEach
     void inject() {
-        ReflectionTestUtils.setField(service, "members", members);
-        ReflectionTestUtils.setField(service, "roomLocks", roomLocks);
+        ReflectionTestUtils.setField(service, "sessions", members);
+        ReflectionTestUtils.setField(service, "lifecycle", lifecycle);
         // 通过真实房间行锁入口和角色判断，模拟底层存储返回的会话与授权。
         var snapshot = new RoomMemberSnapshot();
-        ReflectionTestUtils.setField(snapshot, "relations", roomLocks);
+        ReflectionTestUtils.setField(snapshot, "rooms", rooms);
         var access = new RoomAccessPolicy();
         ReflectionTestUtils.setField(access, "snapshot", snapshot);
         ReflectionTestUtils.setField(access, "store", store);
         ReflectionTestUtils.setField(access, "relations", roomLocks);
-        ReflectionTestUtils.setField(service, "access", access);
+        gallery = new RoomBackgroundServiceImpl(backgrounds, resources);
+        ReflectionTestUtils.setField(gallery, "rooms", rooms);
+        ReflectionTestUtils.setField(gallery, "access", access);
         ReflectionTestUtils.setField(service, "rooms", rooms);
         defaults.setDefaultSeatCount(12);
         defaults.setDefaultSeatMode("FREE");
@@ -103,7 +108,7 @@ class RoomServiceImplTest {
         var cards = new RoomCardSupport(resources, settings, store, accounts, countries);
         ReflectionTestUtils.setField(service, "cards", cards);
         ReflectionTestUtils.setField(service, "onlineRooms", new OnlineRoomListSupport(store, rooms, cards));
-        ReflectionTestUtils.setField(service, "backgrounds", backgrounds);
+        ReflectionTestUtils.setField(service, "backgrounds", gallery);
         ReflectionTestUtils.setField(service, "accounts", accounts);
         ReflectionTestUtils.setField(service, "resources", resources);
         ReflectionTestUtils.setField(service, "settings", settings);
@@ -307,19 +312,19 @@ class RoomServiceImplTest {
     @Test
     void managersSetEnabledBackground() {
         var row = room(11L, COVER_KEY);
-        when(roomLocks.lock("4829173")).thenReturn(row);
+        when(rooms.lock("4829173")).thenReturn(row);
         var owner = operator("37261948");
         var admin = operator("37261949");
-        when(roomLocks.admins("4829173")).thenReturn(List.of(admin.userId()));
+        when(roomLocks.isAdmin("4829173", admin.userId())).thenReturn(true);
         when(store.verify("4829173", owner)).thenReturn(session(RoomRole.OWNER));
         when(store.verify("4829173", admin)).thenReturn(session(RoomRole.ADMIN));
         when(rooms.setBackground(eq("4829173"), eq(BACKGROUND_KEY), any())).thenReturn(1);
 
-        service.setBackground(owner, " " + BACKGROUND_KEY + " ");
+        gallery.setBackground(owner, " " + BACKGROUND_KEY + " ");
         verify(rooms).setBackground(eq("4829173"), eq(BACKGROUND_KEY), any());
-        service.setBackground(admin, BACKGROUND_KEY);
+        gallery.setBackground(admin, BACKGROUND_KEY);
         row.setBackgroundKey(BACKGROUND_KEY);
-        service.setBackground(admin, BACKGROUND_KEY);
+        gallery.setBackground(admin, BACKGROUND_KEY);
         verify(rooms, org.mockito.Mockito.times(2)).setBackground(eq("4829173"), eq(BACKGROUND_KEY), any());
         verify(backgrounds, never()).update(any());
     }
@@ -328,20 +333,20 @@ class RoomServiceImplTest {
     @Test
     void rejectsBackgroundChangeAfterAccessIsLost() {
         var row = room(11L, COVER_KEY);
-        when(roomLocks.lock("4829173")).thenReturn(row);
+        when(rooms.lock("4829173")).thenReturn(row);
         var user = operator("37261949");
         // 数据库没有授权时，会话仍显示管理员和已降为普通成员都要拒绝。
         for (RoomRole role : List.of(RoomRole.ADMIN, RoomRole.MEMBER)) {
             when(store.verify("4829173", user)).thenReturn(session(role));
             assertEquals(ErrorCode.ROOM_PERMISSION_DENIED, assertThrows(BizException.class,
-                    () -> service.setBackground(user, BACKGROUND_KEY)).errorCode());
+                    () -> gallery.setBackground(user, BACKGROUND_KEY)).errorCode());
         }
         when(store.verify("4829173", user)).thenThrow(new BizException(ErrorCode.ROOM_SESSION_EXPIRED));
         assertEquals(ErrorCode.ROOM_SESSION_EXPIRED, assertThrows(BizException.class,
-                () -> service.setBackground(user, BACKGROUND_KEY)).errorCode());
+                () -> gallery.setBackground(user, BACKGROUND_KEY)).errorCode());
         row.setStatus(RoomStatus.DISSOLVED.name());
         assertEquals(ErrorCode.NOT_FOUND, assertThrows(BizException.class,
-                () -> service.setBackground(user, BACKGROUND_KEY)).errorCode());
+                () -> gallery.setBackground(user, BACKGROUND_KEY)).errorCode());
         verify(rooms, never()).setBackground(any(), any(), any());
     }
 
@@ -349,11 +354,11 @@ class RoomServiceImplTest {
     @Test
     void rejectsBackgroundOutsideEnabledGallery() {
         var owner = operator("37261948");
-        when(roomLocks.lock("4829173")).thenReturn(room(11L, COVER_KEY));
+        when(rooms.lock("4829173")).thenReturn(room(11L, COVER_KEY));
         when(store.verify("4829173", owner)).thenReturn(session(RoomRole.OWNER));
         for (String key : List.of("admin/disabled.jpg", COVER_KEY)) {
             assertEquals(ErrorCode.BAD_REQUEST, assertThrows(BizException.class,
-                    () -> service.setBackground(owner, key)).errorCode());
+                    () -> gallery.setBackground(owner, key)).errorCode());
         }
         verify(rooms, never()).setBackground(any(), any(), any());
     }
@@ -401,28 +406,28 @@ class RoomServiceImplTest {
     /** 等待行锁期间离开房间时，不能写库或清空成员。 */
     @Test
     void dissolveRejectsExpiredOwnerSession() {
-        when(roomLocks.lock("4829173")).thenReturn(room(11L, COVER_KEY));
+        when(rooms.lock("4829173")).thenReturn(room(11L, COVER_KEY));
         RoomSessionCommand owner = operator("37261948");
         when(members.requireSession(owner)).thenThrow(new BizException(ErrorCode.ROOM_SESSION_EXPIRED));
         assertEquals(ErrorCode.ROOM_SESSION_EXPIRED, assertThrows(BizException.class, () -> service.dissolve(owner)).errorCode());
         verify(rooms, never()).dissolve(anyString(), any());
-        verify(members, never()).close(anyString());
+        verify(lifecycle, never()).close(anyString());
     }
 
     @Test
     void dissolveMarksActiveRoom() {
-        when(roomLocks.lock("4829173")).thenReturn(room(11L, COVER_KEY));
+        when(rooms.lock("4829173")).thenReturn(room(11L, COVER_KEY));
         when(members.requireSession(operator("37261948"))).thenReturn(
                 new RoomSessionView("4829173", "sid", RoomRole.OWNER, true, 1, 1, 1, null, null, null, null));
         when(rooms.dissolve(eq("4829173"), any())).thenReturn(1);
         service.dissolve(operator("37261948"));
-        verify(members).close("4829173");
+        verify(lifecycle).close("4829173");
         verify(rooms).dissolve(eq("4829173"), any());
     }
 
     @Test
     void dissolveRejectsOtherOwner() {
-        when(roomLocks.lock("4829173")).thenReturn(room(11L, COVER_KEY));
+        when(rooms.lock("4829173")).thenReturn(room(11L, COVER_KEY));
         BizException ex = assertThrows(BizException.class, () -> service.dissolve(operator("18392047")));
         assertEquals(ErrorCode.ROOM_PERMISSION_DENIED, ex.errorCode());
         verify(rooms, never()).dissolve(eq("4829173"), any());
@@ -584,6 +589,18 @@ class RoomServiceImplTest {
         verify(accounts).listPublicAvatars(List.of("11223344", "22334455", "33445566"));
     }
 
+    /** 图库查询返回独立的领域对象，保留展示字段和运营状态。 */
+    @Test
+    void mapsBackgroundCatalog() {
+        var row = catalog();
+        when(backgrounds.listEnabled()).thenReturn(List.of(row));
+        var item = gallery.listEnabledBackgrounds().getFirst();
+        assertEquals(row.getName(), item.getName());
+        assertEquals(row.getObjectKey(), item.getObjectKey());
+        assertEquals(row.getEnabled(), item.getEnabled());
+        assertEquals(row.getId(), item.getId());
+    }
+
     /** 仅模拟头像查询返回的两个字段。 */
     private static UserAccountDO avatar(String userId, String key) {
         var row = new UserAccountDO();
@@ -609,7 +626,7 @@ class RoomServiceImplTest {
         command.setObjectKey(BACKGROUND_KEY);
         command.setEnabled(1);
         command.setSort(0);
-        BizException ex = assertThrows(BizException.class, () -> service.createBackground(command));
+        BizException ex = assertThrows(BizException.class, () -> gallery.createBackground(command));
         assertEquals(ErrorCode.BAD_REQUEST, ex.errorCode());
         verify(backgrounds, never()).insert(any(RoomBackgroundDO.class));
     }
@@ -627,7 +644,7 @@ class RoomServiceImplTest {
         command.setObjectKey(BACKGROUND_KEY);
         command.setEnabled(1);
         command.setSort(0);
-        assertEquals(3L, service.createBackground(command));
+        assertEquals(3L, gallery.createBackground(command));
         verify(backgrounds).insert(any(RoomBackgroundDO.class));
     }
 

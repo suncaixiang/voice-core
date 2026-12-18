@@ -37,7 +37,9 @@ final class RoomSessionReader {
     RoomSessionView read(String room, RoomSessionCommand command, String expected) {
         String uid = command.userId();
         var batch = redis.createBatch(BatchOptions.defaults().executionMode(BatchOptions.ExecutionMode.IN_MEMORY_ATOMIC));
-        var info = batch.<String, String>getMap(RoomRedisKeys.info(room)).readAllMapAsync();
+        // 已确认会话只复核身份和解散标记，准入方式变更不影响续签。
+        var owner = batch.<String>getBucket(RoomRedisKeys.owner(room)).getAsync();
+        var closed = batch.getBucket(RoomRedisKeys.closed(room)).isExistsAsync();
         var user = batch.<String, String>getMap(RoomRedisKeys.user(uid))
                 .getAllAsync(Set.of("room", "login", "sid", "joined", "rtc"));
         var admins = batch.<String>getSet(RoomRedisKeys.admins(room));
@@ -49,7 +51,7 @@ final class RoomSessionReader {
         var version = batch.<String>getBucket(RoomRedisKeys.BASE + room + ":version").getAsync();
         var deadline = batch.<String>getScoredSortedSet(RoomRedisKeys.HEARTBEAT).getScoreAsync(uid);
         batch.execute();
-        if (info.join().containsKey("closed")) {
+        if (closed.join()) {
             throw new BizException(ErrorCode.NOT_FOUND);
         }
         // 读取后的服务端时间作为截止点，避免已过期的快照继续授权。
@@ -58,7 +60,7 @@ final class RoomSessionReader {
         if (!valid && expected != null) {
             throw new BizException(ErrorCode.ROOM_SESSION_EXPIRED);
         }
-        RoomRole role = role(info.join(), ready.join(), admin.join(), command);
+        RoomRole role = role(owner.join(), ready.join(), admin.join(), command);
         if (!valid) {
             return null;
         }
@@ -86,26 +88,17 @@ final class RoomSessionReader {
         return deadline != null && deadline > new RoomSnapshots(redis).now();
     }
 
-    /** 缓存缺失沿用行锁回填协议，未识别的准入方式拒绝访问。 */
-    private static RoomRole role(Map<String, String> info, boolean ready, boolean admin, RoomSessionCommand command) {
-        checkAccess(info, ready);
-        if (command.userId().equals(info.get("owner"))) {
+    /** 角色缓存不完整时由快照入口回填，避免误判为普通成员。 */
+    private static RoomRole role(String owner, boolean ready, boolean admin, RoomSessionCommand command) {
+        if (owner == null || !ready) {
+            throw new BizException(ErrorCode.BUSY);
+        }
+        if (command.userId().equals(owner)) {
             return RoomRole.OWNER;
         }
         if (admin) {
             return RoomRole.ADMIN;
         }
         return AccountType.GUEST.matches(command.accountType()) ? RoomRole.GUEST : RoomRole.MEMBER;
-    }
-
-    /** 只接受完整的公开房间或带版本号的密码房间快照。 */
-    private static void checkAccess(Map<String, String> info, boolean ready) {
-        String access = info.get("access");
-        if (!ready || !info.containsKey("owner") || access == null) {
-            throw new BizException(ErrorCode.BUSY);
-        }
-        if (!"OPEN".equals(access) && !("PASSWORD".equals(access) && info.containsKey("passwordVersion"))) {
-            throw new BizException(ErrorCode.ROOM_PERMISSION_DENIED);
-        }
     }
 }

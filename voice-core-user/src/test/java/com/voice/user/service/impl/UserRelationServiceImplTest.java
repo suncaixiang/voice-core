@@ -1,5 +1,6 @@
 package com.voice.user.service.impl;
 
+import com.voice.user.model.RelationLimits;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.voice.common.error.BizException;
 import com.voice.common.error.ErrorCode;
@@ -55,7 +56,9 @@ class UserRelationServiceImplTest {
     private final UserFollowRecordMapper records = mock(UserFollowRecordMapper.class);
     private final UserStatisticsMapper statistics = mock(UserStatisticsMapper.class);
     private final UserAccountMapper accounts = mock(UserAccountMapper.class);
-    private final UserRelationLimitService limits = mock(UserRelationLimitService.class);
+    private final UserRelationLimitService provider = mock(UserRelationLimitService.class);
+    /** 同一操作只准读取一次的上限。 */
+    private final RelationLimits limits = mock(RelationLimits.class);
     private final RedDotService redDots = mock(RedDotService.class);
     private final BizOutboxPublisher outbox = mock(BizOutboxPublisher.class);
     private final PlatformTransactionManager transactions = mock(PlatformTransactionManager.class);
@@ -67,7 +70,8 @@ class UserRelationServiceImplTest {
         ReflectionTestUtils.setField(relations, "records", records);
         ReflectionTestUtils.setField(relations, "stats", new RelationStatsSupport(statistics, follows));
         ReflectionTestUtils.setField(relations, "accounts", accounts);
-        ReflectionTestUtils.setField(relations, "limits", limits);
+        when(provider.current()).thenReturn(limits);
+        ReflectionTestUtils.setField(relations, "limits", provider);
         ReflectionTestUtils.setField(relations, "redDots", redDots);
         ReflectionTestUtils.setField(relations, "outbox", outbox);
         ReflectionTestUtils.setField(relations, "json", new ObjectMapper());
@@ -92,7 +96,7 @@ class UserRelationServiceImplTest {
         relations.follow("11111111", "22222222");
 
         verify(follows, never()).insertEdge(anyString(), anyString(), any());
-        verifyNoInteractions(limits, records, statistics, redDots, outbox);
+        verifyNoInteractions(provider, limits, records, statistics, redDots, outbox);
     }
 
     @Test
@@ -148,6 +152,7 @@ class UserRelationServiceImplTest {
 
         relations.follow("11111111", "22222222");
 
+        verify(provider).current();
         verify(limits).assertFriend(1);
         verify(limits).assertTargetFriend(2);
         verify(records).insertRecord(argThat(row -> record(row, "11111111", "22222222", FollowRecordType.FOLLOW)));
@@ -195,7 +200,7 @@ class UserRelationServiceImplTest {
         verify(records).insertRecord(argThat(row -> record(row, "11111111", "22222222", FollowRecordType.UNFOLLOW)));
         verify(statistics).replaceCounts(eq("11111111"), eq(5), eq(7L), eq(1), any());
         verify(statistics).replaceCounts(eq("22222222"), eq(7), eq(8L), eq(1), any());
-        verifyNoInteractions(limits, redDots, outbox);
+        verifyNoInteractions(provider, limits, redDots, outbox);
     }
 
     @Test
@@ -203,7 +208,7 @@ class UserRelationServiceImplTest {
         relations.unfollow("11111111", "22222222");
 
         verify(follows, never()).deleteByPair(anyString(), anyString());
-        verifyNoInteractions(limits, records, statistics, redDots, outbox);
+        verifyNoInteractions(provider, limits, records, statistics, redDots, outbox);
     }
 
     @Test
@@ -219,7 +224,7 @@ class UserRelationServiceImplTest {
         verify(records).insertRecord(argThat(row -> record(row, "22222222", "11111111", FollowRecordType.UNFOLLOW)));
         verify(statistics).replaceCounts(eq("22222222"), eq(5), eq(7L), eq(1), any());
         verify(statistics).replaceCounts(eq("11111111"), eq(7), eq(8L), eq(1), any());
-        verifyNoInteractions(limits, redDots, outbox);
+        verifyNoInteractions(provider, limits, redDots, outbox);
     }
 
     @Test
@@ -227,7 +232,7 @@ class UserRelationServiceImplTest {
         relations.removeFollower("11111111", "22222222");
 
         verify(follows, never()).deleteByPair(anyString(), anyString());
-        verifyNoInteractions(limits, records, statistics, redDots, outbox);
+        verifyNoInteractions(provider, limits, records, statistics, redDots, outbox);
     }
 
     @Test

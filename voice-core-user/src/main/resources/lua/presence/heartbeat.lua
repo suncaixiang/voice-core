@@ -1,8 +1,8 @@
 -- 处理 WebSocket 心跳。只有登录和连接都有效时才延长在线时间。
 -- KEYS[1..4] 是全站用户截止时间索引、该用户的连接集合、连接详情和当前登录索引。
--- KEYS[5..7] 是上线排序集合、上线序号计数器和用户的房间会话索引。
+-- KEYS[5..6] 是上线排序集合和上线序号计数器。
 -- ARGV[1..4] 依次是用户号、登录编号、连接编号、连接有效期（毫秒）。
--- 无效心跳返回 REJECT。成功返回 OK|连接截止毫秒|进房确认标记，标记 1 表示需要进一步检查房间。
+-- 无效心跳返回 REJECT。成功返回 OK|连接截止毫秒，房间续期独立处理。
 
 -- @include shared/clock.lua
 local usersKey = KEYS[1]
@@ -48,6 +48,4 @@ end
 if not redis.call('ZSCORE', KEYS[5], userId) then
   redis.call('ZADD', KEYS[5], redis.call('INCR', KEYS[6]), userId)
 end
--- 本机路由可能漏掉进房广播。顺带检查确认标记，未进房时省去一次房间脚本调用。
--- HEXISTS 只看 joined 字段是否存在，真正续房时会再次核对登录和房间状态。
-return 'OK|' .. nstr(expireAt) .. '|' .. redis.call('HEXISTS', KEYS[7], 'joined')
+return 'OK|' .. nstr(expireAt)

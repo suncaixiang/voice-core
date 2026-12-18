@@ -1,7 +1,7 @@
 -- 客户端完成进房后确认申请，把待确认会话加入正式成员名单。重复确认不能重复计数或广播。
 -- KEYS[1] 是房间键前缀。ARGV[1..5] 是广播频道、房间号、用户号、登录编号、房间会话编号。
 -- ARGV[6] 是初始角色，[7] 是正式成员心跳有效期（毫秒）。
--- 成功返回会话 JSON。会话不符返回 invalid，密码版本过期返回 password-required，
+-- 成功返回会话 JSON。会话不符返回 invalid，免密资格失效返回 password-required，
 -- 房间关闭、缓存未就绪或准入方式异常分别返回 closed、busy、denied。
 
 -- @include shared/context.lua
@@ -13,10 +13,10 @@ local room, uid, login, sid, role, memberTtl = unpack(ARGV, 2)
 if old and tonumber(call('ZSCORE',beats,uid) or '0')<=now then leave(uid) same=false end
 -- same 已核对房间和登录编号。还要核对本次申请的 sid，防止迟到的确认误用后一次申请。
 if not same or oldSid~=sid then return 'invalid' end
--- 已确认用户及其原请求重试不受改密影响。待确认凭证只能用于原准入版本。
+-- 已通过验密的会话直接确认。仅原本免密且现在需要密码的申请需重新申请。
 local needsPassword = protected and role~='OWNER' and role~='ADMIN'
-if needsPassword and not joined and oldVersion~=info[3] then
-    -- 确认前密码已变更，先释放旧申请和声网凭证，再要求用户按新密码申请。
+if needsPassword and not joined and not verified then
+    -- 确认前失去免密资格，先释放旧申请和声网凭证。
     leave(uid)
     return 'password-required'
 end

@@ -164,8 +164,12 @@ class MediaReviewDisplayTest {
         ReflectionTestUtils.setField(rows, "userSettings", settings);
         var image = new UserMomentImageDO();
         image.setObjectKey("original");
+        image.setStatus("PASSED");
+        assertEquals("original", rows.imageViews(List.of(image)).getFirst().getObjectKey());
+        verify(settings, org.mockito.Mockito.never()).defaultImage(ImageScene.MOMENT, null);
         image.setStatus("PENDING");
-        assertNull(rows.imageViews(List.of(image)).getFirst().getObjectKey());
+        assertNull(rows.imageViews(List.of(image, image)).getFirst().getObjectKey());
+        verify(settings).defaultImage(ImageScene.MOMENT, null);
         when(settings.defaultImage(ImageScene.MOMENT, null)).thenReturn("default");
         for (String status : List.of("PENDING", "REJECTED", "UNKNOWN", "PASSED")) {
             image.setStatus(status);

@@ -1,5 +1,8 @@
 package com.voice.room.service.impl;
 
+import com.voice.room.service.RoomBackgroundService;
+import com.voice.room.service.RoomSessionService;
+import com.voice.room.service.RoomLifecycleService;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.voice.common.api.CursorPages;
 import com.voice.common.api.OffsetPage;
@@ -12,21 +15,15 @@ import com.voice.common.text.CursorCodec;
 import com.voice.room.service.RoomSettingService;
 import com.voice.room.model.RoomSetting;
 import com.voice.config.service.SensitiveWordService;
-import com.voice.room.dao.RoomBackgroundMapper;
 import com.voice.room.dao.RoomInfoMapper;
-import com.voice.room.dataobject.RoomBackgroundDO;
 import com.voice.room.dataobject.RoomInfoDO;
 import com.voice.room.enums.RoomAccessType;
 import com.voice.room.enums.RoomStatus;
 import com.voice.room.model.RoomAdminQuery;
-import com.voice.room.model.RoomBackgroundQuery;
 import com.voice.room.model.RoomListQuery;
 import com.voice.room.model.RoomView;
 import com.voice.room.model.command.CreateRoomCommand;
 import com.voice.room.model.command.RoomSessionCommand;
-import com.voice.room.model.command.RoomBackgroundCommand;
-import com.voice.room.service.RoomMemberService;
-import com.voice.room.dao.RoomAdminMapper;
 import com.voice.room.enums.RoomRole;
 import com.voice.room.service.RoomService;
 import com.voice.room.util.OrdinaryRoomNos;
@@ -41,7 +38,6 @@ import com.voice.user.service.MediaReviewService;
 import jakarta.annotation.Resource;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
@@ -58,27 +54,24 @@ public class RoomServiceImpl implements RoomService {
     /** 分配房间号的重试次数。 */
     private static final int ROOM_NO_ATTEMPTS = 20;
 
-    /** 解散时清理在线会话和管理员关系。 */
+    /** 解散前校验当前房主的会话。 */
     @Resource
-    private RoomMemberService members;
-    /** 房间管理操作在写入前复核会话和角色。 */
+    private RoomSessionService sessions;
+    /** 解散后负责清理和补偿。 */
     @Resource
-    private RoomAccessPolicy access;
+    private RoomLifecycleService lifecycle;
     /** 客户端列表共用的封面和在线成员展示。 */
     @Resource
     private RoomCardSupport cards;
     /** 随机在线房间独立分页，不改变普通列表的顺序及空房展示。 */
     @Resource
     private OnlineRoomListSupport onlineRooms;
-    /** 复用管理员变更的房间行锁，串行处理解散和授权。 */
-    @Resource
-    private RoomAdminMapper roomLocks;
     /** 房间资料。 */
     @Resource
     private RoomInfoMapper rooms;
     /** 背景图库。 */
     @Resource
-    private RoomBackgroundMapper backgrounds;
+    private RoomBackgroundService backgrounds;
     /** 房主账号。 */
     @Resource
     private UserAccountMapper accounts;
@@ -170,7 +163,7 @@ public class RoomServiceImpl implements RoomService {
     public void dissolve(RoomSessionCommand operator) {
         RoomInfoDO row = requireOwnedRoom(operator.roomNo(), operator.userId());
         // 等待房间行锁期间可能已经离房或切房，写入前再核对原会话。
-        if (members.requireSession(operator).roomRole() != RoomRole.OWNER) {
+        if (sessions.requireSession(operator).roomRole() != RoomRole.OWNER) {
             throw new BizException(ErrorCode.ROOM_PERMISSION_DENIED);
         }
         dissolveActive(row);
@@ -201,53 +194,6 @@ public class RoomServiceImpl implements RoomService {
         rooms.updateCountryByOwner(ownerUserId, countryCode, AppClock.now());
     }
 
-    /** 房主或管理员更换当前房间的背景，图库记录保持不变。 */
-    @Override
-    @Transactional(transactionManager = "userTransactionManager")
-    public void setBackground(RoomSessionCommand operator, String backgroundKey) {
-        RoomInfoDO room = access.lockManagedRoom(operator);
-        String key = catalog().requireEnabledKey(backgroundKey);
-        // 同一张图重复提交仍成功，保留上一次实际修改的时间。
-        if (key.equals(room.getBackgroundKey())) {
-            return;
-        }
-        if (rooms.setBackground(room.getRoomNo(), key, AppClock.now()) == 0) {
-            throw new BizException(ErrorCode.NOT_FOUND, "房间不存在");
-        }
-    }
-
-    /**
-     * 启用中的背景图。
-     */
-    @Override
-    public List<RoomBackgroundDO> listEnabledBackgrounds() {
-        return catalog().listEnabled();
-    }
-
-    /**
-     * 背景图库分页。含停用。
-     */
-    @Override
-    public OffsetPage<RoomBackgroundDO> pageBackgrounds(RoomBackgroundQuery query) {
-        return catalog().page(query);
-    }
-
-    /**
-     * 新增一条背景。对象键须已上传。
-     */
-    @Override
-    public long createBackground(RoomBackgroundCommand command) {
-        return catalog().create(command);
-    }
-
-    /**
-     * 修改一条背景。新对象键才再核运营图。
-     */
-    @Override
-    public void updateBackground(long id, RoomBackgroundCommand command) {
-        catalog().update(id, command);
-    }
-
     /**
      * 填好一间新房的资料。状态为 ACTIVE。
      */
@@ -260,7 +206,7 @@ public class RoomServiceImpl implements RoomService {
         row.setCoverKey(cover == null ? null : cover.getObjectKey());
         // 建房允许不选背景，客户端此时使用默认图。
         if (StringUtils.hasText(command.getBackgroundKey())) {
-            row.setBackgroundKey(catalog().requireEnabledKey(command.getBackgroundKey()));
+            row.setBackgroundKey(backgrounds.requireEnabledKey(command.getBackgroundKey()));
         }
         row.setIntroduction(owners.introduction(command.getIntroduction()));
         row.setCountryCode(RoomOwnerSupport.country(owner.getCountryCode()));
@@ -281,7 +227,7 @@ public class RoomServiceImpl implements RoomService {
     private RoomInfoDO requireOwnedRoom(String roomNo, String ownerUserId) {
         RoomFilters.requireText(roomNo);
         RoomFilters.requireText(ownerUserId);
-        RoomInfoDO row = roomLocks.lock(roomNo.strip());
+        RoomInfoDO row = rooms.lock(roomNo.strip());
         RoomAccessPolicy.requireOwner(row, ownerUserId.strip());
         return row;
     }
@@ -294,7 +240,7 @@ public class RoomServiceImpl implements RoomService {
         if (rooms.dissolve(row.getRoomNo(), AppClock.now()) == 0) {
             throw new BizException(ErrorCode.BAD_REQUEST, "房间已解散");
         }
-        members.close(row.getRoomNo());
+        lifecycle.close(row.getRoomNo());
     }
 
     /**
@@ -334,12 +280,4 @@ public class RoomServiceImpl implements RoomService {
     private RoomOwnerSupport owners() {
         return new RoomOwnerSupport(accounts, rooms, resources, sensitiveWords);
     }
-
-    /**
-     * 背景图库。
-     */
-    private RoomBackgroundSupport catalog() {
-        return new RoomBackgroundSupport(backgrounds, resources);
-    }
-
 }

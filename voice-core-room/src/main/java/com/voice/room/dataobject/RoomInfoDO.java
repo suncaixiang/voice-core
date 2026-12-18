@@ -40,8 +40,6 @@ public class RoomInfoDO extends AbstractObject {
     /** 房间密码摘要，仅用于准入校验。 */
     @lombok.ToString.Exclude
     private String passwordHash;
-    /** 每次更改密码后独立计数，并失效旧的待确认授权。 */
-    private long passwordVersion;
     /** 准入方式。 */
     private String accessType;
     /** 麦位数。 */

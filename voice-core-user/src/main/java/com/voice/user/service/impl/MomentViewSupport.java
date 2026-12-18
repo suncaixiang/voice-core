@@ -1,5 +1,6 @@
 package com.voice.user.service.impl;
 
+import com.voice.user.model.MomentImageView;
 import com.voice.common.api.CursorPages;
 import com.voice.common.api.PageResult;
 import com.voice.common.text.CursorCodec;
@@ -170,7 +171,7 @@ public class MomentViewSupport {
      */
     MomentView viewOf(UserMomentDO row, UserAccountDO author, List<UserMomentImageDO> momentImages, boolean liked) {
         String viewerId = author == null ? null : author.getUserId();
-        return viewOf(row, author, momentImages, liked, viewerId, author == null ? null : author.getStatus(),
+        return viewOf(row, author, rows.imageViews(momentImages), liked, viewerId, author == null ? null : author.getStatus(),
                 UserRelationStatus.NONE);
     }
 
@@ -179,7 +180,7 @@ public class MomentViewSupport {
      */
     MomentView viewOf(UserMomentDO row, UserAccountDO author, List<UserMomentImageDO> momentImages, boolean liked,
                       String viewerUserId, UserRelationStatus relation) {
-        return viewOf(row, author, momentImages, liked, viewerUserId, viewerStatus(viewerUserId), relation);
+        return viewOf(row, author, rows.imageViews(momentImages), liked, viewerUserId, viewerStatus(viewerUserId), relation);
     }
 
     /**
@@ -194,7 +195,7 @@ public class MomentViewSupport {
      * @param relation        登录者看作者的关系
      * @return 视图
      */
-    MomentView viewOf(UserMomentDO row, UserAccountDO author, List<UserMomentImageDO> momentImages, boolean liked,
+    MomentView viewOf(UserMomentDO row, UserAccountDO author, List<MomentImageView> momentImages, boolean liked,
                       String viewerUserId, String viewerStatus, UserRelationStatus relation) {
         MomentView view = row.clone(MomentView.class);
         // 作者缺失时不填用户号，避免客户端把空号当成一个用户。
@@ -203,7 +204,7 @@ public class MomentViewSupport {
             view.setNickname(author.getNickname());
             view.setAvatarKey(author.getAvatarKey());
         }
-        view.setImages(rows.imageViews(momentImages));
+        view.setImages(momentImages);
         view.setLiked(liked);
         view.setFollowable(followable(viewerUserId, viewerStatus, author, relation));
         return view;

@@ -2,7 +2,7 @@ package com.voice.room.enums;
 
 import com.voice.common.error.BizException;
 import com.voice.common.error.ErrorCode;
-import com.voice.common.error.RoomPasswordException;
+import com.voice.room.error.RoomPasswordException;
 
 /**
  * 房间成员 Redis 脚本的固定返回码。由各房间脚本共用。

@@ -15,7 +15,7 @@ import java.security.MessageDigest;
 import java.util.Base64;
 
 /**
- * 按房间和版本隔离四位密码，只有校验结论进入会话脚本。
+ * 按房间隔离四位密码，只有校验结论进入会话脚本。
  *
  * @author scx
  */
@@ -25,8 +25,8 @@ class RoomPasswords {
     @Value("${voice.room.password-key:${VOICE_ROOM_PASSWORD_KEY:}}")
     private String secret;
 
-    /** 仅保护短数字口令，摘要绑定不可复用的房间号和本次授权版本。 */
-    String hash(String roomNo, long version, String password) {
+    /** 仅保护短数字口令，摘要绑定不可复用的房间号。 */
+    String hash(String roomNo, String password) {
         if (password == null || !password.matches("[0-9]{4}")) {
             throw new BizException(ErrorCode.BAD_REQUEST, "房间密码须为4位数字");
         }
@@ -37,14 +37,14 @@ class RoomPasswords {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
-            String input = roomNo + ":" + version + ":" + password;
+            String input = roomNo + ":" + password;
             return Base64.getEncoder().encodeToString(mac.doFinal(input.getBytes(StandardCharsets.UTF_8)));
         } catch (GeneralSecurityException ex) {
             throw new BizException(ErrorCode.ROOM_UNAVAILABLE, "房间密码服务不可用", ex);
         }
     }
 
-    /** 返回带版本的校验结论，脚本对比快照版本后才能放行或累计错误。 */
+    /** 仅返回本次申请的验密结果，供进房脚本处理放行与错误计数。 */
     String verify(RoomInfoDO room, String password) {
         if (room == null || !RoomAccessType.PASSWORD.matches(room.getAccessType())) {
             return "";
@@ -52,9 +52,9 @@ class RoomPasswords {
         if (room.getPasswordHash() == null) {
             throw new BizException(ErrorCode.ROOM_UNAVAILABLE);
         }
-        String actual = hash(room.getRoomNo(), room.getPasswordVersion(), password);
+        String actual = hash(room.getRoomNo(), password);
         boolean passed = MessageDigest.isEqual(actual.getBytes(StandardCharsets.US_ASCII),
                 room.getPasswordHash().getBytes(StandardCharsets.US_ASCII));
-        return (passed ? "pass:" : "fail:") + room.getPasswordVersion();
+        return passed ? "pass" : "fail";
     }
 }

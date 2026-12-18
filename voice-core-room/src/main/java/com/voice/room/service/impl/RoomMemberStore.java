@@ -6,7 +6,6 @@ import com.voice.common.error.ErrorCode;
 import com.voice.common.text.JsonUtils;
 import com.voice.infrastructure.redis.RedisScripts;
 import com.voice.infrastructure.redis.RoomRedisKeys;
-import com.voice.room.dataobject.RoomInfoDO;
 import com.voice.room.enums.RoomMemberOp;
 import com.voice.room.enums.RoomMemberReply;
 import com.voice.room.enums.RoomRole;
@@ -40,6 +39,9 @@ class RoomMemberStore {
     /** 回收旧实例遗留的空房索引。 */
     private static final String PRUNE_SCRIPT = RedisScripts.load("room/prune.lua");
 
+    /** 房间续期独立核对登录和房间号，避免切房后的旧心跳延长新会话。 */
+    private static final String HEARTBEAT_SCRIPT = RedisScripts.load("room/heartbeat.lua");
+
     /** 进房确认窗口，毫秒。 */
     @Value("${voice.room.confirm-ttl-ms:30000}")
     private int confirmTtl = 30000;
@@ -72,34 +74,53 @@ class RoomMemberStore {
         return loginSessionId.equals(values.get("login")) && values.containsKey("joined") ? values.get("room") : null;
     }
 
-    /**
-     * 空集合也有初始化标记，缺失标记时禁止使用缓存的权限。
-     */
-    boolean ready(String roomNo) {
-        // 身份判断同时依赖房主和管理员集合，任一缓存缺失都需要回填。
-        return redis.getSet(RoomRedisKeys.admins(roomNo)).contains("ready")
-                && redis.<String, String>getMap(RoomRedisKeys.info(roomNo)).getAll(Set.of("owner", "access")).size() == 2;
+    /** 与确认进房共用成员有效期，原子更新全局清理索引和房间人数索引。 */
+    boolean heartbeat(String roomNo, String userId, String loginSessionId) {
+        Long result = RedisScripts.number(redis, HEARTBEAT_SCRIPT, List.of(BASE),
+                userId, loginSessionId, Integer.toString(Math.max(1, memberTtl)), roomNo);
+        return Long.valueOf(1L).equals(result);
     }
 
-    /**
-     * 持有房间锁时回填。标记和全部管理员一次写入。
-     */
-    void cache(RoomInfoDO row, List<String> admins) {
-        String roomNo = row.getRoomNo();
+    /** 判断房主缓存是否可用。 */
+    boolean ownerReady(String roomNo) {
+        return redis.getBucket(RoomRedisKeys.owner(roomNo)).isExists();
+    }
+
+    /** 判断新申请使用的准入方式是否可用。 */
+    boolean accessReady(String roomNo) {
+        return redis.getBucket(RoomRedisKeys.access(roomNo)).isExists();
+    }
+
+    /** 用初始化标记区分空名单与未加载的名单。 */
+    boolean adminsReady(String roomNo) {
+        return redis.getSet(RoomRedisKeys.admins(roomNo)).contains("ready");
+    }
+
+    /** 在房间行锁内回填房主用户号。 */
+    void cacheOwner(String roomNo, String owner) {
+        redis.<String>getBucket(RoomRedisKeys.owner(roomNo)).set(owner);
+    }
+
+    /** 在房间行锁内回填准入方式。 */
+    void cacheAccess(String roomNo, String access) {
+        redis.<String>getBucket(RoomRedisKeys.access(roomNo)).set(access);
+    }
+
+    /** 切换公开房和密码房时仅清除准入方式。 */
+    void invalidateAccess(String roomNo) {
+        redis.getKeys().delete(RoomRedisKeys.access(roomNo));
+    }
+
+    /** 持有房间行锁时一次写入管理员名单和初始化标记。 */
+    void cacheAdmins(String roomNo, List<String> admins) {
         List<String> values = new ArrayList<>(admins);
-        // ready 哨兵和真实管理员放同一集合，区分「空集合」和「未加载」。
         values.add("ready");
-        redis.<String, String>getMap(RoomRedisKeys.info(roomNo)).putAll(
-                Map.of("owner", row.getOwnerUserId(), "access", row.getAccessType(),
-                        "passwordVersion", Long.toString(row.getPasswordVersion())));
-        invalidate(roomNo);
+        invalidateAdmins(roomNo);
         redis.<String>getSet(RoomRedisKeys.admins(roomNo)).addAll(values);
     }
 
-    /**
-     * 清除指定房间的管理员快照。
-     */
-    void invalidate(String roomNo) {
+    /** 清除指定房间的管理员快照。 */
+    void invalidateAdmins(String roomNo) {
         redis.getKeys().delete(RoomRedisKeys.admins(roomNo));
     }
 
@@ -121,7 +142,7 @@ class RoomMemberStore {
         return join(roomNo, command, sessionId, rtcUid, requestId, "");
     }
 
-    /** 脚本仅接收版本和校验结论，准入失败不会替换当前会话。 */
+    /** 脚本仅接收密码校验结论，准入失败不会替换当前会话。 */
     RoomSessionView join(String roomNo, RoomSessionCommand command, String sessionId, String rtcUid,
                          String requestId, String proof) {
         RoomRole role = AccountType.GUEST.matches(command.accountType()) ? RoomRole.GUEST : RoomRole.MEMBER;
