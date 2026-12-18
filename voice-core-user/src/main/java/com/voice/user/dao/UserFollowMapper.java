@@ -1,0 +1,194 @@
+package com.voice.user.dao;
+
+import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.voice.user.dataobject.UserFollowDO;
+import com.voice.user.model.RelationEdge;
+import org.apache.ibatis.annotations.Delete;
+import org.apache.ibatis.annotations.Insert;
+import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
+
+import java.time.LocalDateTime;
+import java.util.List;
+
+/**
+ * 用户关注边。取消关注物理删除。
+ *
+ * @author scx
+ */
+@Mapper
+public interface UserFollowMapper extends BaseMapper<UserFollowDO> {
+    /**
+     * 写入一条关注。调用方持有双方账号锁，并已确认关系不存在。
+     *
+     * @param followerId  关注人
+     * @param followingId 被关注人
+     * @param created     关注时间
+     * @return 新写入行数
+     */
+    @Insert("INSERT INTO user_follow (follower_id, following_id, created) "
+            + "VALUES (#{followerId}, #{followingId}, #{created})")
+    int insertEdge(@Param("followerId") String followerId, @Param("followingId") String followingId,
+                   @Param("created") LocalDateTime created);
+
+    /**
+     * 取消关注。没有这条关系时删除 0 行。
+     *
+     * @param followerId  关注人
+     * @param followingId 被关注人
+     * @return 删除行数
+     */
+    @Delete("DELETE FROM user_follow WHERE follower_id = #{followerId} AND following_id = #{followingId}")
+    int deleteByPair(@Param("followerId") String followerId, @Param("followingId") String followingId);
+
+    /**
+     * 这对账号是否已有关注边。
+     *
+     * @param followerId  关注人
+     * @param followingId 被关注人
+     * @return 已关注为 1，否则为 0
+     */
+    @Select("SELECT COUNT(*) FROM user_follow WHERE follower_id = #{followerId} AND following_id = #{followingId}")
+    int countPair(@Param("followerId") String followerId, @Param("followingId") String followingId);
+
+    /**
+     * 当前用户对这些账号的关注和被关注。一次查出本页两边的边。
+     *
+     * @param userId  当前用户 8 位号
+     * @param peerIds 对方 8 位号
+     * @return 边
+     */
+    @Select("""
+            <script>
+            SELECT follower_id, following_id, created, id FROM user_follow
+            WHERE (follower_id = #{userId} AND following_id IN
+            <foreach collection="peerIds" item="id" open="(" separator="," close=")">#{id}</foreach>)
+               OR (following_id = #{userId} AND follower_id IN
+            <foreach collection="peerIds" item="id" open="(" separator="," close=")">#{id}</foreach>)
+            </script>
+            """)
+    List<RelationEdge> listEdges(@Param("userId") String userId, @Param("peerIds") List<String> peerIds);
+
+    /**
+     * 我关注的人，按关注时间倒序。排除已注销。
+     *
+     * @param userId  当前用户 8 位号
+     * @param created 游标时间。首页为空
+     * @param id      游标主键。首页为空
+     * @param limit   本页条数加 1
+     * @return 关注边
+     */
+    @Select("""
+            <script>
+            SELECT f.id, f.follower_id, f.following_id, f.created
+            FROM user_follow f
+            INNER JOIN user_account a ON a.user_id = f.following_id AND a.status &lt;&gt; 'CANCELLED'
+            WHERE f.follower_id = #{userId}
+            <if test="created != null and id != null">
+              AND (f.created &lt; #{created} OR (f.created = #{created} AND f.id &lt; #{id}))
+            </if>
+            ORDER BY f.created DESC, f.id DESC
+            LIMIT #{limit}
+            </script>
+            """)
+    List<UserFollowDO> listFollowing(@Param("userId") String userId,
+                                     @Param("created") LocalDateTime created,
+                                     @Param("id") Long id,
+                                     @Param("limit") int limit);
+
+    /**
+     * 关注我的人，按关注时间倒序。排除已注销。
+     *
+     * @param userId  当前用户 8 位号
+     * @param created 游标时间。首页为空
+     * @param id      游标主键。首页为空
+     * @param limit   本页条数加 1
+     * @return 粉丝边
+     */
+    @Select("""
+            <script>
+            SELECT f.id, f.follower_id, f.following_id, f.created
+            FROM user_follow f
+            INNER JOIN user_account a ON a.user_id = f.follower_id AND a.status &lt;&gt; 'CANCELLED'
+            WHERE f.following_id = #{userId}
+            <if test="created != null and id != null">
+              AND (f.created &lt; #{created} OR (f.created = #{created} AND f.id &lt; #{id}))
+            </if>
+            ORDER BY f.created DESC, f.id DESC
+            LIMIT #{limit}
+            </script>
+            """)
+    List<UserFollowDO> listFollower(@Param("userId") String userId,
+                                    @Param("created") LocalDateTime created,
+                                    @Param("id") Long id,
+                                    @Param("limit") int limit);
+
+    /**
+     * 互相关注的好友。按较晚的关注时间和稳定 id 倒序。排除已注销。
+     *
+     * @param userId  当前用户 8 位号
+     * @param created 游标时间。首页为空
+     * @param id      游标稳定 id。首页为空
+     * @param limit   本页条数加 1
+     * @return 好友边，id 为排序用的稳定 id，following_id 为对方
+     */
+    @Select("""
+            <script>
+            SELECT GREATEST(mine.id, peer.id) AS id,
+                   mine.follower_id AS follower_id,
+                   mine.following_id AS following_id,
+                   GREATEST(mine.created, peer.created) AS created
+            FROM user_follow mine
+            INNER JOIN user_follow peer
+              ON peer.follower_id = mine.following_id
+             AND peer.following_id = mine.follower_id
+            INNER JOIN user_account a ON a.user_id = mine.following_id AND a.status &lt;&gt; 'CANCELLED'
+            WHERE mine.follower_id = #{userId}
+            <if test="created != null and id != null">
+              AND (GREATEST(mine.created, peer.created) &lt; #{created}
+                   OR (GREATEST(mine.created, peer.created) = #{created}
+                       AND GREATEST(mine.id, peer.id) &lt; #{id}))
+            </if>
+            ORDER BY GREATEST(mine.created, peer.created) DESC, GREATEST(mine.id, peer.id) DESC
+            LIMIT #{limit}
+            </script>
+            """)
+    List<UserFollowDO> listFriend(@Param("userId") String userId,
+                                  @Param("created") LocalDateTime created,
+                                  @Param("id") Long id,
+                                  @Param("limit") int limit);
+
+    /**
+     * 关注数。校准用。
+     *
+     * @param userId 8 位用户号
+     * @return 关注数
+     */
+    @Select("SELECT COUNT(*) FROM user_follow WHERE follower_id = #{userId}")
+    int countFollowing(@Param("userId") String userId);
+
+    /**
+     * 粉丝数。校准用。
+     *
+     * @param userId 8 位用户号
+     * @return 粉丝数
+     */
+    @Select("SELECT COUNT(*) FROM user_follow WHERE following_id = #{userId}")
+    long countFollower(@Param("userId") String userId);
+
+    /**
+     * 互相关注的好友数。校准用。
+     *
+     * @param userId 8 位用户号
+     * @return 好友数
+     */
+    @Select("""
+            SELECT COUNT(*) FROM user_follow mine
+            INNER JOIN user_follow peer
+              ON peer.follower_id = mine.following_id
+             AND peer.following_id = mine.follower_id
+            WHERE mine.follower_id = #{userId}
+            """)
+    int countFriend(@Param("userId") String userId);
+}

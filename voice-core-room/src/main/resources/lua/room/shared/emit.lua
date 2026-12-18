@@ -1,0 +1,14 @@
+-- 房间成员、角色或解散状态变化后，向 context 中的 channel 频道发布一条事件。
+-- r 是房间号，u 是目标用户号（解散时为空串），event 是事件类型，identity 是可选的房间角色。
+-- 调用方负责先更新状态，再调用 emit。此函数只广播，不返回成员数据。
+
+local function emit(r, u, event, identity)
+    local p = prefix(r)
+    -- 按变更后的成员表计算人数，尚未确认的申请不计入。未传角色时 JSON 中省略 roomRole。
+    local data = {userId=u, onlineCount=call('HLEN',p..'members'),roomRole=identity}
+    -- 同一房间每发一条事件递增一次版本号，接收方据此识别重复事件或漏掉的版本。
+    local frame = cjson.encode({eventType=event, roomNo=r,
+        version=call('INCR',p..'version'), data=data})
+    -- 通过共享频道发送一次，由各 WebSocket 实例向本机匹配的连接转发。
+    call('PUBLISH',channel,frame)
+end

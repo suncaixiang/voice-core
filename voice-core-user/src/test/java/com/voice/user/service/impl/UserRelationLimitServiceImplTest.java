@@ -1,0 +1,56 @@
+package com.voice.user.service.impl;
+
+import com.voice.common.error.BizException;
+import com.voice.common.error.ErrorCode;
+import com.voice.config.dataobject.UserSettingDO;
+import com.voice.config.service.UserSettingService;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+/**
+ * 关注和好友上限读用户设置。满员仍可关注陌生人。
+ *
+ * @author scx
+ */
+class UserRelationLimitServiceImplTest {
+    private final UserSettingService settings = mock(UserSettingService.class);
+    private final UserRelationLimitServiceImpl limits = new UserRelationLimitServiceImpl();
+
+    @BeforeEach
+    void inject() {
+        ReflectionTestUtils.setField(limits, "settings", settings);
+        UserSettingDO row = new UserSettingDO();
+        row.setFollowingLimit(1000);
+        row.setFriendLimit(500);
+        when(settings.cached()).thenReturn(row);
+    }
+
+    @Test
+    void nineHundredNinetyNineCanFollowAndOneThousandCannot() {
+        limits.assertFollowing(999);
+        BizException ex = assertThrows(BizException.class, () -> limits.assertFollowing(1000));
+        assertEquals(ErrorCode.FOLLOWING_LIMIT_REACHED, ex.errorCode());
+    }
+
+    @Test
+    void fourHundredNinetyNineCanBecomeFriendAndFiveHundredCannot() {
+        limits.assertFriend(499);
+        BizException mine = assertThrows(BizException.class, () -> limits.assertFriend(500));
+        assertEquals(ErrorCode.FRIEND_LIMIT_REACHED, mine.errorCode());
+        BizException target = assertThrows(BizException.class, () -> limits.assertTargetFriend(500));
+        assertEquals(ErrorCode.TARGET_FRIEND_LIMIT_REACHED, target.errorCode());
+    }
+
+    @Test
+    void missingSettingUsesDefaults() {
+        when(settings.cached()).thenReturn(new UserSettingDO());
+        assertEquals(1000, limits.followingLimit());
+        assertEquals(500, limits.friendLimit());
+    }
+}

@@ -1,0 +1,55 @@
+<?xml version="1.0"?>
+<!DOCTYPE suppressions PUBLIC
+        "-//Checkstyle//DTD SuppressionFilter Configuration 1.2//EN"
+        "https://checkstyle.org/dtds/suppressions_1_2.dtd">
+<!--
+  存量基线。按「文件 + 检查」豁免引入门禁时已经存在的违规。
+  新文件不要加到这里。旧文件上同一检查的新增违规仍被豁免，新文件没有对应条目。
+-->
+<suppressions>
+    <suppress checks="JavadocVariableCheck" files="voice-core-config[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]config[/\\]cache[/\\]CountryCache\.java"/>
+    <suppress checks="JavadocVariableCheck" files="voice-core-config[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]config[/\\]cache[/\\]SensitiveWordCache\.java"/>
+    <suppress checks="JavadocVariableCheck" files="voice-core-config[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]config[/\\]cache[/\\]UserSettingCache\.java"/>
+    <suppress checks="JavadocVariableCheck" files="voice-core-config[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]config[/\\]dao[/\\]CountrySql\.java"/>
+    <suppress checks="JavadocVariableCheck" files="voice-core-config[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]config[/\\]dao[/\\]SensitiveWordSql\.java"/>
+    <suppress checks="JavadocVariableCheck" files="voice-core-config[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]config[/\\]service[/\\]impl[/\\]CountryServiceImpl\.java"/>
+    <suppress checks="JavadocVariableCheck" files="voice-core-config[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]config[/\\]service[/\\]impl[/\\]SensitiveWordServiceImpl\.java"/>
+    <suppress checks="JavadocVariableCheck" files="voice-core-config[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]config[/\\]service[/\\]impl[/\\]UserSettingServiceImpl\.java"/>
+    <suppress checks="JavadocVariableCheck" files="voice-core-config[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]config[/\\]util[/\\]SensitiveText\.java"/>
+    <suppress checks="ConstantNameCheck" files="voice-core-infrastructure[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]infrastructure[/\\]contentsecurity[/\\]AliyunContentSecurityService\.java"/>
+    <suppress checks="JavadocStyleCheck" files="voice-core-infrastructure[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]infrastructure[/\\]contentsecurity[/\\]AliyunContentSecurityService\.java"/>
+    <suppress checks="JavadocVariableCheck" files="voice-core-infrastructure[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]infrastructure[/\\]contentsecurity[/\\]AliyunContentSecurityService\.java"/>
+    <suppress checks="ConstantNameCheck" files="voice-core-infrastructure[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]infrastructure[/\\]contentsecurity[/\\]ContentSecurityConfiguration\.java"/>
+    <suppress checks="JavadocVariableCheck" files="voice-core-infrastructure[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]infrastructure[/\\]contentsecurity[/\\]ContentSecurityConfiguration\.java"/>
+    <suppress checks="JavadocVariableCheck" files="voice-core-infrastructure[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]infrastructure[/\\]contentsecurity[/\\]model[/\\]ImageModerationResult\.java"/>
+    <suppress checks="ConstantNameCheck" files="voice-core-infrastructure[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]infrastructure[/\\]media[/\\]S3MediaStorageService\.java"/>
+    <suppress checks="JavadocVariableCheck" files="voice-core-infrastructure[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]infrastructure[/\\]media[/\\]S3MediaStorageService\.java"/>
+    <suppress checks="ConstantNameCheck" files="voice-core-infrastructure[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]infrastructure[/\\]media[/\\]S3ObjectStore\.java"/>
+    <suppress checks="JavadocVariableCheck" files="voice-core-infrastructure[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]infrastructure[/\\]media[/\\]S3ObjectStore\.java"/>
+    <suppress checks="JavadocVariableCheck" files="voice-core-infrastructure[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]infrastructure[/\\]web[/\\]PublicHttps\.java"/>
+    <suppress checks="ConstantNameCheck" files="voice-core-user[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]user[/\\]manager[/\\]CountryLookup\.java"/>
+    <suppress checks="JavadocVariableCheck" files="voice-core-user[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]user[/\\]manager[/\\]CountryLookup\.java"/>
+    <suppress checks="MissingJavadocMethodCheck" files="voice-core-user[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]user[/\\]manager[/\\]CountryLookup\.java"/>
+    <suppress checks="MissingJavadocMethodCheck" files="voice-core-user[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]user[/\\]enums[/\\]AccountStatus\.java"/>
+    <suppress checks="MissingJavadocMethodCheck" files="voice-core-user[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]user[/\\]enums[/\\]AccountType\.java"/>
+    <suppress checks="JavadocVariableCheck" files="voice-core-user[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]user[/\\]manager[/\\]IdentityTokenManager\.java"/>
+    <suppress checks="MissingJavadocMethodCheck" files="voice-core-user[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]user[/\\]manager[/\\]IdentityTokenManager\.java"/>
+    <suppress checks="JavadocVariableCheck" files="voice-core-user[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]user[/\\]manager[/\\]LoginSessionScripts\.java"/>
+    <suppress checks="ConstantNameCheck" files="voice-core-user[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]user[/\\]manager[/\\]LoginSessions\.java"/>
+    <suppress checks="JavadocVariableCheck" files="voice-core-user[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]user[/\\]manager[/\\]LoginSessions\.java"/>
+    <suppress checks="JavadocVariableCheck" files="voice-core-user[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]user[/\\]manager[/\\]SessionManager\.java"/>
+    <suppress checks="ConstantNameCheck" files="voice-core-user[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]user[/\\]manager[/\\]PlatformAvatarImporter\.java"/>
+    <suppress checks="JavadocVariableCheck" files="voice-core-user[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]user[/\\]manager[/\\]PlatformAvatarImporter\.java"/>
+    <suppress checks="JavadocVariableCheck" files="voice-core-user[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]user[/\\]service[/\\]impl[/\\]MediaChangeServiceImpl\.java"/>
+    <suppress checks="JavadocVariableCheck" files="voice-core-user[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]user[/\\]service[/\\]impl[/\\]MediaResourceServiceImpl\.java"/>
+    <suppress checks="ConstantNameCheck" files="voice-core-user[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]user[/\\]service[/\\]impl[/\\]MediaReviewServiceImpl\.java"/>
+    <suppress checks="JavadocVariableCheck" files="voice-core-user[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]user[/\\]service[/\\]impl[/\\]MediaReviewServiceImpl\.java"/>
+    <suppress checks="JavadocVariableCheck" files="voice-core-user[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]user[/\\]service[/\\]impl[/\\]AccountServiceImpl\.java"/>
+    <suppress checks="JavadocVariableCheck" files="voice-core-user[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]user[/\\]service[/\\]impl[/\\]LoginServiceImpl\.java"/>
+    <suppress checks="MissingJavadocMethodCheck" files="voice-core-user[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]user[/\\]util[/\\]Ages\.java"/>
+    <suppress checks="MissingJavadocMethodCheck" files="voice-core-user[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]user[/\\]util[/\\]GuestNames\.java"/>
+    <suppress checks="JavadocVariableCheck" files="voice-core-user[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]user[/\\]util[/\\]Introductions\.java"/>
+    <suppress checks="JavadocVariableCheck" files="voice-core-user[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]user[/\\]util[/\\]Nicknames\.java"/>
+    <suppress checks="JavadocVariableCheck" files="voice-core-user[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]user[/\\]util[/\\]OrdinaryUserIds\.java"/>
+    <suppress checks="MissingJavadocMethodCheck" files="voice-core-user[/\\]src[/\\]main[/\\]java[/\\]com[/\\]voice[/\\]user[/\\]util[/\\]OrdinaryUserIds\.java"/>
+</suppressions>

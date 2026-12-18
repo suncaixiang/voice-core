@@ -1,0 +1,1 @@
+多模块根目录标记，供 Maven 解析 maven.multiModuleProjectDirectory。

@@ -1,0 +1,31 @@
+package com.voice.room.dao;
+
+import com.voice.room.model.RoomSetting;
+import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
+
+/**
+ * 业务库全局房间设置。仅操作固定编号的配置行。
+ *
+ * @author scx
+ */
+@Mapper
+public interface RoomSettingMapper {
+    /** 一次读取全部默认值，避免建房时混用不同版本的配置。 */
+    @Select("""
+            SELECT id, default_room_cover_key, admin_limit, default_seat_mode,
+                   default_queue_mode, default_seat_count, created, modified
+            FROM room_setting WHERE id = 1
+            """)
+    RoomSetting getSingleton();
+
+    /** 单条更新保存配置，未指定上麦方式时保留原设置。 */
+    @Update("""
+            UPDATE room_setting SET default_room_cover_key = #{defaultRoomCoverKey},
+                admin_limit = #{adminLimit}, default_seat_mode = COALESCE(#{defaultSeatMode}, default_seat_mode),
+                default_queue_mode = #{defaultQueueMode}, default_seat_count = #{defaultSeatCount}
+            WHERE id = 1
+            """)
+    int update(RoomSetting setting);
+}

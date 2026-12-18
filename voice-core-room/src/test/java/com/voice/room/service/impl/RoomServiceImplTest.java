@@ -1,0 +1,707 @@
+package com.voice.room.service.impl;
+
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.voice.common.api.PageResult;
+import com.voice.common.error.BizException;
+import com.voice.common.error.ErrorCode;
+import com.voice.common.text.CursorCodec;
+import com.voice.config.model.CountryItem;
+import com.voice.config.service.CountryService;
+import com.voice.config.service.SensitiveWordService;
+import com.voice.room.service.RoomSettingService;
+import com.voice.room.model.RoomSetting;
+import com.voice.infrastructure.media.ImageScene;
+import com.voice.room.dao.RoomBackgroundMapper;
+import com.voice.room.dao.RoomInfoMapper;
+import com.voice.room.dao.RoomAdminMapper;
+import com.voice.room.enums.RoomRole;
+import com.voice.room.model.RoomSessionView;
+import com.voice.room.service.RoomMemberService;
+import com.voice.room.dataobject.RoomBackgroundDO;
+import com.voice.room.dataobject.RoomInfoDO;
+import com.voice.room.enums.RoomStatus;
+import com.voice.room.model.RoomListQuery;
+import com.voice.room.model.RoomView;
+import com.voice.room.util.RoomViews;
+import com.voice.room.model.command.CreateRoomCommand;
+import com.voice.room.model.command.RoomSessionCommand;
+import com.voice.room.model.command.RoomBackgroundCommand;
+import com.voice.user.dao.UserAccountMapper;
+import com.voice.user.dataobject.MediaResourceDO;
+import com.voice.user.dataobject.UserAccountDO;
+import com.voice.user.enums.AccountStatus;
+import com.voice.user.enums.AccountType;
+import com.voice.user.enums.MediaResourceStatus;
+import com.voice.user.service.MediaResourceService;
+import com.voice.user.service.MediaReviewService;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
+
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * 必填封面、一人一间、解散后再创建、后台代建、非法背景键，以及列表不含已解散。
+ *
+ * @author scx
+ */
+class RoomServiceImplTest {
+    /** 合法的房间封面对象键。 */
+    private static final String COVER_KEY = "room-cover/20261214/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpg";
+    /** 启用中的背景对象键。 */
+    private static final String BACKGROUND_KEY = "admin/20261215/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.jpg";
+
+    /** 解散前核验房间锁和房主会话。 */
+    private final RoomAdminMapper roomLocks = mock(RoomAdminMapper.class);
+    private final RoomMemberService members = mock(RoomMemberService.class);
+    private final RoomInfoMapper rooms = mock(RoomInfoMapper.class);
+    private final RoomBackgroundMapper backgrounds = mock(RoomBackgroundMapper.class);
+    /** 模拟本页房间的已确认人数和头像候选。 */
+    private final RoomMemberStore store = mock(RoomMemberStore.class);
+    private final UserAccountMapper accounts = mock(UserAccountMapper.class);
+    /** 模拟后台默认封面。 */
+    private final RoomSettingService settings = mock(RoomSettingService.class);
+    /** 每个测试使用独立的房间设置。 */
+    private final RoomSetting defaults = new RoomSetting();
+    /** 本页可展示的国家及国旗。 */
+    private final CountryService countries = mock(CountryService.class);
+    private final MediaResourceService resources = mock(MediaResourceService.class);
+    private final MediaReviewService reviews = mock(MediaReviewService.class);
+    private final SensitiveWordService sensitiveWords = mock(SensitiveWordService.class);
+    private final RoomServiceImpl service = new RoomServiceImpl();
+
+    @BeforeEach
+    void inject() {
+        ReflectionTestUtils.setField(service, "members", members);
+        ReflectionTestUtils.setField(service, "roomLocks", roomLocks);
+        // 通过真实房间行锁入口和角色判断，模拟底层存储返回的会话与授权。
+        var snapshot = new RoomMemberSnapshot();
+        ReflectionTestUtils.setField(snapshot, "relations", roomLocks);
+        var access = new RoomAccessPolicy();
+        ReflectionTestUtils.setField(access, "snapshot", snapshot);
+        ReflectionTestUtils.setField(access, "store", store);
+        ReflectionTestUtils.setField(access, "relations", roomLocks);
+        ReflectionTestUtils.setField(service, "access", access);
+        ReflectionTestUtils.setField(service, "rooms", rooms);
+        defaults.setDefaultSeatCount(12);
+        defaults.setDefaultSeatMode("FREE");
+        defaults.setDefaultQueueMode("AUTO");
+        when(settings.cached()).thenReturn(defaults);
+        var cards = new RoomCardSupport(resources, settings, store, accounts, countries);
+        ReflectionTestUtils.setField(service, "cards", cards);
+        ReflectionTestUtils.setField(service, "onlineRooms", new OnlineRoomListSupport(store, rooms, cards));
+        ReflectionTestUtils.setField(service, "backgrounds", backgrounds);
+        ReflectionTestUtils.setField(service, "accounts", accounts);
+        ReflectionTestUtils.setField(service, "resources", resources);
+        ReflectionTestUtils.setField(service, "settings", settings);
+        ReflectionTestUtils.setField(service, "reviews", reviews);
+        ReflectionTestUtils.setField(service, "sensitiveWords", sensitiveWords);
+        when(sensitiveWords.mask(anyString())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(rooms.countByRoomNo(anyString())).thenReturn(0);
+        when(rooms.countByOwner(anyString())).thenReturn(0);
+        when(rooms.countActiveByOwner(anyString())).thenReturn(0);
+        when(rooms.insert(any(RoomInfoDO.class))).thenAnswer(invocation -> {
+            RoomInfoDO row = invocation.getArgument(0);
+            row.setId(11L);
+            return 1;
+        });
+        when(accounts.getByUserId("37261948")).thenReturn(owner(AccountType.REGULAR, AccountStatus.NORMAL));
+        when(resources.find(ImageScene.ROOM_COVER, COVER_KEY)).thenReturn(cover(MediaResourceStatus.UPLOADED));
+        when(reviews.open(any())).thenReturn(9L);
+        when(backgrounds.getEnabledByObjectKey(BACKGROUND_KEY)).thenReturn(catalog());
+    }
+
+    /** 过期和解散的房间不占展示位置。翻页使用最后扫描的位置，与本页展示顺序无关。 */
+    @Test
+    void onlineSkipsStaleRoomsAndContinuesAfterTheLastDisplayedCandidate() {
+        var query = new RoomListQuery();
+        query.setSize(2);
+        var first = room(11L, null);
+        var second = room(12L, null);
+        second.setRoomNo("8123456");
+        var third = room(13L, null);
+        third.setRoomNo("8234567");
+        // 起点心跳已经过期，第二间在数据库已解散，第三间只有一位未设置头像的成员。
+        when(store.onlineRooms("", "", 3)).thenReturn(List.of(new RoomOnlinePreview("0123456", 0, List.of()),
+                new RoomOnlinePreview("0321456", 1, List.of()), new RoomOnlinePreview("4829173", 1, List.of())));
+        when(rooms.listActiveByRoomNos(List.of("0321456", "4829173"))).thenReturn(List.of(first));
+        var extra = new RoomOnlinePreview("8234567", 1, List.of("53100000"));
+        when(store.onlineRooms("0123456", "4829173", 3)).thenReturn(List.of(
+                new RoomOnlinePreview("8123456", 2, List.of()), extra));
+        when(rooms.listActiveByRoomNos(List.of("8123456", "8234567"))).thenReturn(List.of(third, second));
+
+        var page = service.online(query);
+        assertEquals(Set.of("4829173", "8123456"), Set.copyOf(page.items().stream().map(RoomView::getRoomNo).toList()));
+        assertEquals(3, page.items().stream().mapToLong(RoomView::getOnlineCount).sum());
+        verify(accounts, never()).listPublicAvatars(any());
+        query.setCursor(page.nextCursor());
+        when(store.onlineRooms("0123456", "8123456", 3)).thenReturn(List.of(extra));
+        when(rooms.listActiveByRoomNos(List.of("8234567"))).thenReturn(List.of(third));
+        var last = service.online(query);
+        assertEquals(List.of("8234567"), last.items().stream().map(RoomView::getRoomNo).toList());
+        assertNull(last.nextCursor());
+        verify(store, never()).previews(any());
+    }
+
+    /** 大量心跳同时过期时限制单次扫描，后续请求仍能读到未检查的房间。 */
+    @Test
+    void onlineContinuesPastExpiredBatches() {
+        var query = new RoomListQuery();
+        query.setSize(1);
+        for (int batch = 0; batch < 5; batch++) {
+            int offset = 1000000 + batch * 2;
+            String after = batch == 0 ? "" : String.valueOf(offset - 1);
+            when(store.onlineRooms(batch == 0 ? "" : "1000000", after, 2)).thenReturn(List.of(
+                    new RoomOnlinePreview(String.valueOf(offset), 0, List.of()),
+                    new RoomOnlinePreview(String.valueOf(offset + 1), 0, List.of())));
+        }
+        var empty = service.online(query);
+        assertEquals(List.of(), empty.items());
+        verify(rooms, never()).listActiveByRoomNos(any());
+        query.setCursor(empty.nextCursor());
+        when(store.onlineRooms("1000000", "1000009", 2)).thenReturn(List.of(
+                new RoomOnlinePreview("4829173", 1, List.of())));
+        when(rooms.listActiveByRoomNos(List.of("4829173"))).thenReturn(List.of(room(11L, null)));
+        var last = service.online(query);
+        assertEquals("4829173", last.items().getFirst().getRoomNo());
+        assertNull(last.nextCursor());
+    }
+
+    /** 无人在线时不查空集合，普通列表的时间游标不能混用。 */
+    @Test
+    void onlineStopsWhenEmptyAndRejectsTimeCursor() {
+        var query = new RoomListQuery();
+        var empty = service.online(query);
+        assertEquals(List.of(), empty.items());
+        assertNull(empty.nextCursor());
+        verify(store).onlineRooms("", "", 21);
+        verify(rooms, never()).listActiveByRoomNos(any());
+        query.setCursor(CursorCodec.encode(LocalDateTime.of(2026, 12, 17, 10, 0), 1));
+        assertEquals(ErrorCode.BAD_REQUEST, assertThrows(BizException.class, () -> service.online(query)).errorCode());
+    }
+
+    /** 复制房间资料后仍以审核结果为准，防止原图透出。 */
+    @Test
+    void roomViewUsesReviewedCoverOnly() {
+        RoomInfoDO row = room(11L, COVER_KEY);
+        row.setBackgroundKey(BACKGROUND_KEY);
+        RoomView hidden = RoomViews.of(row, null);
+        assertNull(hidden.getCoverKey());
+        assertEquals(BACKGROUND_KEY, hidden.getBackgroundKey());
+        assertEquals("4829173", hidden.getRoomNo());
+        assertEquals("37261948", hidden.getOwnerUserId());
+        assertEquals(COVER_KEY, RoomViews.of(row, COVER_KEY).getCoverKey());
+    }
+
+    @Test
+    void createWritesOpenRoomAndCopiesCountry() {
+        RoomView view = service.create(command(COVER_KEY));
+        assertEquals("Night Talk", view.getRoomName());
+        assertEquals("37261948", view.getOwnerUserId());
+        assertEquals("SA", view.getCountryCode());
+        assertEquals("OPEN", view.getAccessType());
+        assertEquals(RoomStatus.ACTIVE.name(), view.getStatus());
+        assertEquals(12, view.getSeatCount());
+        assertEquals(7, view.getRoomNo().length());
+        assertNull(view.getCoverKey());
+        assertNull(view.getBackgroundKey());
+        verify(reviews).open(any());
+        verify(reviews).runMachine(List.of(9L));
+    }
+
+    /** 运营修改后的上麦方式、排麦批准方式和麦位数同时写入两种建房入口。 */
+    @Test
+    void appliesRoomDefaultsToAppAndAdminCreation() {
+        defaults.setDefaultSeatCount(24);
+        defaults.setDefaultSeatMode("QUEUE");
+        defaults.setDefaultQueueMode("MANUAL");
+        defaults.setDefaultRoomCoverKey("admin/default.png");
+        for (boolean admin : List.of(false, true)) {
+            var input = command(COVER_KEY);
+            input.setAdminCreate(admin);
+            RoomView result = service.create(input);
+            assertEquals(24, result.getSeatCount());
+            assertEquals("QUEUE", result.getSeatMode());
+            assertEquals("MANUAL", result.getQueueMode());
+            assertEquals("admin/default.png", result.getCoverKey());
+        }
+    }
+
+    @Test
+    void createRequiresCover() {
+        BizException ex = assertThrows(BizException.class, () -> service.create(command(null)));
+        assertEquals(ErrorCode.BAD_REQUEST, ex.errorCode());
+        verify(rooms, never()).insert(any(RoomInfoDO.class));
+    }
+
+    @Test
+    void createRejectsSecondRoom() {
+        when(rooms.countByOwner("37261948")).thenReturn(1);
+        BizException ex = assertThrows(BizException.class, () -> service.create(command(COVER_KEY)));
+        assertEquals(ErrorCode.ROOM_EXISTS, ex.errorCode());
+        verify(rooms, never()).insert(any(RoomInfoDO.class));
+    }
+
+    @Test
+    void createRejectsAfterDissolve() {
+        when(rooms.countByOwner("37261948")).thenReturn(1);
+        when(rooms.countActiveByOwner("37261948")).thenReturn(0);
+        BizException ex = assertThrows(BizException.class, () -> service.create(command(COVER_KEY)));
+        assertEquals(ErrorCode.ROOM_EXISTS, ex.errorCode());
+    }
+
+    @Test
+    void adminCreateAllowedWhenOnlyDissolved() {
+        when(rooms.countByOwner("37261948")).thenReturn(1);
+        when(rooms.countActiveByOwner("37261948")).thenReturn(0);
+        CreateRoomCommand command = command(null);
+        command.setAdminCreate(true);
+        RoomView view = service.create(command);
+        assertEquals(RoomStatus.ACTIVE.name(), view.getStatus());
+        assertNull(view.getCoverKey());
+        verify(rooms).insert(any(RoomInfoDO.class));
+        verify(reviews, never()).open(any());
+    }
+
+    @Test
+    void adminCreateRejectsWhenActiveExists() {
+        when(rooms.countActiveByOwner("37261948")).thenReturn(1);
+        CreateRoomCommand command = command(COVER_KEY);
+        command.setAdminCreate(true);
+        BizException ex = assertThrows(BizException.class, () -> service.create(command));
+        assertEquals(ErrorCode.ROOM_EXISTS, ex.errorCode());
+        verify(rooms, never()).insert(any(RoomInfoDO.class));
+    }
+
+    @Test
+    void createBindsEnabledBackground() {
+        CreateRoomCommand command = command(COVER_KEY);
+        command.setBackgroundKey(BACKGROUND_KEY);
+        RoomView view = service.create(command);
+        assertEquals(BACKGROUND_KEY, view.getBackgroundKey());
+    }
+
+    @Test
+    void createRejectsInvalidBackground() {
+        CreateRoomCommand command = command(COVER_KEY);
+        command.setBackgroundKey("admin/20261215/cccccccccccccccccccccccccccccccc.jpg");
+        BizException ex = assertThrows(BizException.class, () -> service.create(command));
+        assertEquals(ErrorCode.BAD_REQUEST, ex.errorCode());
+        verify(rooms, never()).insert(any(RoomInfoDO.class));
+    }
+
+    /** 房主与已授权管理员都能换图，写入图库原键，重复提交不修改时间。 */
+    @Test
+    void managersSetEnabledBackground() {
+        var row = room(11L, COVER_KEY);
+        when(roomLocks.lock("4829173")).thenReturn(row);
+        var owner = operator("37261948");
+        var admin = operator("37261949");
+        when(roomLocks.admins("4829173")).thenReturn(List.of(admin.userId()));
+        when(store.verify("4829173", owner)).thenReturn(session(RoomRole.OWNER));
+        when(store.verify("4829173", admin)).thenReturn(session(RoomRole.ADMIN));
+        when(rooms.setBackground(eq("4829173"), eq(BACKGROUND_KEY), any())).thenReturn(1);
+
+        service.setBackground(owner, " " + BACKGROUND_KEY + " ");
+        verify(rooms).setBackground(eq("4829173"), eq(BACKGROUND_KEY), any());
+        service.setBackground(admin, BACKGROUND_KEY);
+        row.setBackgroundKey(BACKGROUND_KEY);
+        service.setBackground(admin, BACKGROUND_KEY);
+        verify(rooms, org.mockito.Mockito.times(2)).setBackground(eq("4829173"), eq(BACKGROUND_KEY), any());
+        verify(backgrounds, never()).update(any());
+    }
+
+    /** 离房、已撤权或房间解散时不能继续使用原会话换图。 */
+    @Test
+    void rejectsBackgroundChangeAfterAccessIsLost() {
+        var row = room(11L, COVER_KEY);
+        when(roomLocks.lock("4829173")).thenReturn(row);
+        var user = operator("37261949");
+        // 数据库没有授权时，会话仍显示管理员和已降为普通成员都要拒绝。
+        for (RoomRole role : List.of(RoomRole.ADMIN, RoomRole.MEMBER)) {
+            when(store.verify("4829173", user)).thenReturn(session(role));
+            assertEquals(ErrorCode.ROOM_PERMISSION_DENIED, assertThrows(BizException.class,
+                    () -> service.setBackground(user, BACKGROUND_KEY)).errorCode());
+        }
+        when(store.verify("4829173", user)).thenThrow(new BizException(ErrorCode.ROOM_SESSION_EXPIRED));
+        assertEquals(ErrorCode.ROOM_SESSION_EXPIRED, assertThrows(BizException.class,
+                () -> service.setBackground(user, BACKGROUND_KEY)).errorCode());
+        row.setStatus(RoomStatus.DISSOLVED.name());
+        assertEquals(ErrorCode.NOT_FOUND, assertThrows(BizException.class,
+                () -> service.setBackground(user, BACKGROUND_KEY)).errorCode());
+        verify(rooms, never()).setBackground(any(), any(), any());
+    }
+
+    /** 未启用的背景和用户上传的图片均不能写入房间。 */
+    @Test
+    void rejectsBackgroundOutsideEnabledGallery() {
+        var owner = operator("37261948");
+        when(roomLocks.lock("4829173")).thenReturn(room(11L, COVER_KEY));
+        when(store.verify("4829173", owner)).thenReturn(session(RoomRole.OWNER));
+        for (String key : List.of("admin/disabled.jpg", COVER_KEY)) {
+            assertEquals(ErrorCode.BAD_REQUEST, assertThrows(BizException.class,
+                    () -> service.setBackground(owner, key)).errorCode());
+        }
+        verify(rooms, never()).setBackground(any(), any(), any());
+    }
+
+    /** 当前房间已确认的在线角色。 */
+    private static RoomSessionView session(RoomRole role) {
+        return new RoomSessionView("4829173", "sid", role, true, 1, 1, 1, null, null, null, null);
+    }
+
+    @Test
+    void createOpensCoverReviewAndHidesUnpassedCover() {
+        defaults.setDefaultRoomCoverKey("admin/default.png");
+        RoomView view = service.create(command(COVER_KEY));
+        assertEquals("admin/default.png", view.getCoverKey());
+        verify(reviews).open(any());
+        verify(reviews).runMachine(List.of(9L));
+    }
+
+    @Test
+    void createRejectsIncompleteAccount() {
+        when(accounts.getByUserId("37261948")).thenReturn(owner(AccountType.REGULAR, AccountStatus.INCOMPLETE));
+        BizException ex = assertThrows(BizException.class, () -> service.create(command(COVER_KEY)));
+        assertEquals(ErrorCode.PROFILE_INCOMPLETE, ex.errorCode());
+    }
+
+    @Test
+    void createRejectsGuest() {
+        when(accounts.getByUserId("37261948")).thenReturn(owner(AccountType.GUEST, AccountStatus.NORMAL));
+        BizException ex = assertThrows(BizException.class, () -> service.create(command(COVER_KEY)));
+        assertEquals(ErrorCode.PROFILE_INCOMPLETE, ex.errorCode());
+    }
+
+    @Test
+    void createRejectsInvalidCover() {
+        BizException ex = assertThrows(BizException.class,
+                () -> service.create(command("avatar/20261214/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpg")));
+        assertEquals(ErrorCode.BAD_REQUEST, ex.errorCode());
+    }
+
+    /** 构造本次进房的操作人。 */
+    private RoomSessionCommand operator(String userId) {
+        return new RoomSessionCommand("4829173", userId, "login", "sid", "REGULAR", "NORMAL");
+    }
+
+    /** 等待行锁期间离开房间时，不能写库或清空成员。 */
+    @Test
+    void dissolveRejectsExpiredOwnerSession() {
+        when(roomLocks.lock("4829173")).thenReturn(room(11L, COVER_KEY));
+        RoomSessionCommand owner = operator("37261948");
+        when(members.requireSession(owner)).thenThrow(new BizException(ErrorCode.ROOM_SESSION_EXPIRED));
+        assertEquals(ErrorCode.ROOM_SESSION_EXPIRED, assertThrows(BizException.class, () -> service.dissolve(owner)).errorCode());
+        verify(rooms, never()).dissolve(anyString(), any());
+        verify(members, never()).close(anyString());
+    }
+
+    @Test
+    void dissolveMarksActiveRoom() {
+        when(roomLocks.lock("4829173")).thenReturn(room(11L, COVER_KEY));
+        when(members.requireSession(operator("37261948"))).thenReturn(
+                new RoomSessionView("4829173", "sid", RoomRole.OWNER, true, 1, 1, 1, null, null, null, null));
+        when(rooms.dissolve(eq("4829173"), any())).thenReturn(1);
+        service.dissolve(operator("37261948"));
+        verify(members).close("4829173");
+        verify(rooms).dissolve(eq("4829173"), any());
+    }
+
+    @Test
+    void dissolveRejectsOtherOwner() {
+        when(roomLocks.lock("4829173")).thenReturn(room(11L, COVER_KEY));
+        BizException ex = assertThrows(BizException.class, () -> service.dissolve(operator("18392047")));
+        assertEquals(ErrorCode.ROOM_PERMISSION_DENIED, ex.errorCode());
+        verify(rooms, never()).dissolve(eq("4829173"), any());
+    }
+
+    @Test
+    void dissolveByRoomNoRejectsAlreadyDissolved() {
+        RoomInfoDO row = room(11L, COVER_KEY);
+        row.setStatus(RoomStatus.DISSOLVED.name());
+        when(rooms.getByRoomNo("4829173")).thenReturn(row);
+        when(rooms.dissolve(eq("4829173"), any())).thenReturn(0);
+        BizException ex = assertThrows(BizException.class, () -> service.dissolveByRoomNo("4829173"));
+        assertEquals(ErrorCode.BAD_REQUEST, ex.errorCode());
+    }
+
+    @Test
+    void syncOwnerCountryUpdatesRooms() {
+        service.syncOwnerCountry("37261948", "AE");
+        verify(rooms).updateCountryByOwner(eq("37261948"), eq("AE"), any());
+    }
+
+    @Test
+    void syncOwnerCountrySkipsBlank() {
+        service.syncOwnerCountry("37261948", " ");
+        service.syncOwnerCountry("37261948", null);
+        service.syncOwnerCountry(null, "SA");
+        verify(rooms, never()).updateCountryByOwner(anyString(), anyString(), any());
+    }
+
+    /** 未上传封面的代建房间保持空，已拒绝的封面在未配置默认图时也不能暴露原图。 */
+    @Test
+    void handlesMissingAndRejectedCovers() {
+        when(resources.list(eq(ImageScene.ROOM_COVER), any())).thenReturn(List.of(cover(MediaResourceStatus.REJECTED)));
+        var items = RoomViews.forApp(resources, settings, List.of(room(1L, null), room(2L, COVER_KEY), room(3L, "missing")));
+        assertNull(items.getFirst().getCoverKey());
+        assertNull(items.get(1).getCoverKey());
+        assertNull(items.getLast().getCoverKey());
+        verify(settings).cached();
+    }
+
+    @Test
+    void listHidesCoverUntilPassed() {
+        defaults.setDefaultRoomCoverKey("admin/default.png");
+        RoomInfoDO pending = room(1L, "pending-cover");
+        RoomInfoDO passed = room(2L, COVER_KEY);
+        passed.setRoomNo("0123456");
+        when(store.previews(List.of("4829173", "0123456"))).thenReturn(List.of(
+                new RoomOnlinePreview("0123456", 0, List.of()), new RoomOnlinePreview("4829173", 0, List.of())));
+        when(rooms.listBeforeId(null, null, 21)).thenReturn(List.of(pending, passed));
+        when(resources.list(eq(ImageScene.ROOM_COVER), any())).thenReturn(List.of(
+                cover(MediaResourceStatus.REVIEWING),
+                passedCover()));
+        PageResult<RoomView> page = service.list(new RoomListQuery());
+        assertEquals(2, page.items().size());
+        assertEquals("admin/default.png", page.items().get(0).getCoverKey());
+        assertEquals(COVER_KEY, page.items().get(1).getCoverKey());
+        assertEquals(0, page.items().getFirst().getOnlineCount());
+        assertEquals(List.of(), page.items().getFirst().getOnlineAvatarKeys());
+        verify(accounts, never()).listPublicAvatars(any());
+        assertNull(page.nextCursor());
+    }
+
+    /** 同一国家连续翻页，空房依旧可见，额外读取的房间留给下一页。 */
+    @Test
+    void listKeepsCountryFilterAcrossPages() {
+        var query = new RoomListQuery();
+        query.setCountryCode(" sa ");
+        query.setSize(1);
+        var first = room(8L, null);
+        var next = room(3L, null);
+        next.setRoomNo("0123456");
+        when(rooms.listBeforeId("SA", null, 2)).thenReturn(List.of(first, next));
+        when(rooms.listBeforeId("SA", 8L, 2)).thenReturn(List.of(next));
+        when(store.previews(List.of(first.getRoomNo()))).thenReturn(List.of(
+                new RoomOnlinePreview(first.getRoomNo(), 0, List.of())));
+        when(store.previews(List.of(next.getRoomNo()))).thenReturn(List.of(
+                new RoomOnlinePreview(next.getRoomNo(), 2, List.of())));
+
+        var page = service.list(query);
+        assertEquals(List.of("4829173"), page.items().stream().map(RoomView::getRoomNo).toList());
+        assertEquals(0, page.items().getFirst().getOnlineCount());
+        assertEquals(8L, CursorCodec.decode(page.nextCursor()).id());
+        query.setCursor(page.nextCursor());
+        var last = service.list(query);
+        assertEquals("0123456", last.items().getFirst().getRoomNo());
+        assertEquals(2, last.items().getFirst().getOnlineCount());
+        assertNull(last.nextCursor());
+    }
+
+    /** 切换至全部时允许清空国家，错误的代码不能被当作查询全部。 */
+    @Test
+    void listTreatsBlankAsAllAndRejectsMalformedCountry() {
+        var query = new RoomListQuery();
+        query.setCountryCode("   ");
+        assertEquals(List.of(), service.list(query).items());
+        verify(rooms).listBeforeId(null, null, 21);
+        for (String code : List.of("A", "SAU", "S1", "中文")) {
+            query.setCountryCode(code);
+            assertEquals(ErrorCode.BAD_REQUEST, assertThrows(BizException.class, () -> service.list(query)).errorCode());
+        }
+        verify(store, never()).previews(any());
+    }
+
+    /** 同页不同国家按房间代码匹配，国家停用或未配置图片时仍保留原卡片。 */
+    @Test
+    void listResolvesFlagsFromOneEnabledCountrySnapshot() {
+        var first = room(3L, null);
+        var disabled = room(2L, null);
+        disabled.setRoomNo("0123456");
+        disabled.setCountryCode("AE");
+        var missing = room(1L, null);
+        missing.setRoomNo("0123457");
+        missing.setCountryCode("EG");
+        when(rooms.listBeforeId(null, null, 21)).thenReturn(List.of(first, disabled, missing));
+        when(store.previews(any())).thenReturn(List.of(
+                new RoomOnlinePreview(first.getRoomNo(), 0, List.of()),
+                new RoomOnlinePreview(disabled.getRoomNo(), 0, List.of()),
+                new RoomOnlinePreview(missing.getRoomNo(), 0, List.of())));
+        var sa = new CountryItem();
+        sa.setAlpha2("SA");
+        sa.setFlagKey("admin/sa.png");
+        var eg = new CountryItem();
+        eg.setAlpha2("EG");
+        eg.setFlagKey("  ");
+        // 国家配置顺序与房间顺序不同，停用国家不在启用列表中。
+        when(countries.enabled()).thenReturn(List.of(eg, sa));
+        var cards = service.list(new RoomListQuery()).items();
+        assertEquals(List.of("SA", "AE", "EG"), cards.stream().map(RoomView::getCountryCode).toList());
+        assertEquals("admin/sa.png", cards.getFirst().getCountryFlagKey());
+        assertNull(cards.get(1).getCountryFlagKey());
+        assertNull(cards.getLast().getCountryFlagKey());
+        verify(countries).enabled();
+    }
+
+    /** 游标多查的一行不读在线状态，空房保留，人数不能由头像数量推算。 */
+    @Test
+    void listBatchesOnlyVisibleRoomsAndPreservesAvatarOrder() {
+        var query = new RoomListQuery();
+        query.setSize(2);
+        var latest = room(3L, COVER_KEY);
+        latest.setRoomNo("0123456");
+        var extra = room(1L, null);
+        extra.setRoomNo("8765432");
+        when(rooms.listBeforeId(null, null, 3)).thenReturn(List.of(latest, room(2L, null), extra));
+        // 快照和账号行均故意倒序返回，验证两级关联不依赖返回位置。
+        when(store.previews(List.of("0123456", "4829173"))).thenReturn(List.of(
+                new RoomOnlinePreview("4829173", 0, List.of()),
+                new RoomOnlinePreview("0123456", 8, List.of("11223344", "22334455", "33445566"))));
+        when(accounts.listPublicAvatars(any())).thenReturn(List.of(
+                avatar("33445566", "admin/default.png"), avatar("22334455", "  "), avatar("11223344", "avatar/a.png")));
+        var result = service.list(query);
+        assertEquals(List.of("0123456", "4829173"), result.items().stream().map(RoomView::getRoomNo).toList());
+        assertEquals(8, result.items().getFirst().getOnlineCount());
+        assertEquals(List.of("avatar/a.png", "admin/default.png"), result.items().getFirst().getOnlineAvatarKeys());
+        assertEquals(0, result.items().getLast().getOnlineCount());
+        assertEquals(List.of(), result.items().getLast().getOnlineAvatarKeys());
+        assertEquals(2L, CursorCodec.decode(result.nextCursor()).id());
+        verify(store).previews(List.of("0123456", "4829173"));
+        verify(accounts).listPublicAvatars(List.of("11223344", "22334455", "33445566"));
+    }
+
+    /** 仅模拟头像查询返回的两个字段。 */
+    private static UserAccountDO avatar(String userId, String key) {
+        var row = new UserAccountDO();
+        row.setUserId(userId);
+        row.setAvatarKey(key);
+        return row;
+    }
+
+    @Test
+    void listDoesNotRequestDissolvedRooms() {
+        when(rooms.listBeforeId(null, null, 21)).thenReturn(List.of());
+        service.list(new RoomListQuery());
+        verify(rooms).listBeforeId(null, null, 21);
+        verify(countries, never()).enabled();
+        verify(store, never()).previews(any());
+        verify(accounts, never()).listPublicAvatars(any());
+    }
+
+    @Test
+    void createBackgroundRejectsUnknownImage() {
+        RoomBackgroundCommand command = new RoomBackgroundCommand();
+        command.setName("Night");
+        command.setObjectKey(BACKGROUND_KEY);
+        command.setEnabled(1);
+        command.setSort(0);
+        BizException ex = assertThrows(BizException.class, () -> service.createBackground(command));
+        assertEquals(ErrorCode.BAD_REQUEST, ex.errorCode());
+        verify(backgrounds, never()).insert(any(RoomBackgroundDO.class));
+    }
+
+    @Test
+    void createBackgroundWritesEnabledRow() {
+        when(resources.find(ImageScene.ADMIN, BACKGROUND_KEY)).thenReturn(adminImage());
+        when(backgrounds.insert(any(RoomBackgroundDO.class))).thenAnswer(invocation -> {
+            RoomBackgroundDO row = invocation.getArgument(0);
+            row.setId(3L);
+            return 1;
+        });
+        RoomBackgroundCommand command = new RoomBackgroundCommand();
+        command.setName("Night");
+        command.setObjectKey(BACKGROUND_KEY);
+        command.setEnabled(1);
+        command.setSort(0);
+        assertEquals(3L, service.createBackground(command));
+        verify(backgrounds).insert(any(RoomBackgroundDO.class));
+    }
+
+    @Test
+    void pageUsesMapperTotal() {
+        Page<RoomInfoDO> result = new Page<>(1, 20);
+        result.setRecords(List.of(room(11L, COVER_KEY)));
+        result.setTotal(1);
+        when(rooms.page(any(), any())).thenReturn(result);
+        assertEquals(1, service.page(null).total());
+        assertEquals(COVER_KEY, service.page(null).items().get(0).getCoverKey());
+    }
+
+    private static CreateRoomCommand command(String coverKey) {
+        CreateRoomCommand command = new CreateRoomCommand();
+        command.setOwnerUserId("37261948");
+        command.setRoomName("Night Talk");
+        command.setCoverKey(coverKey);
+        command.setIntroduction("late night");
+        return command;
+    }
+
+    private static UserAccountDO owner(AccountType type, AccountStatus status) {
+        UserAccountDO account = new UserAccountDO();
+        account.setUserId("37261948");
+        account.setAccountType(type.name());
+        account.setStatus(status.name());
+        account.setCountryCode("SA");
+        return account;
+    }
+
+    private static MediaResourceDO cover(MediaResourceStatus status) {
+        MediaResourceDO resource = new MediaResourceDO();
+        resource.setId(8L);
+        resource.setScene(ImageScene.ROOM_COVER.name());
+        resource.setObjectKey(COVER_KEY);
+        resource.setStatus(status.name());
+        return resource;
+    }
+
+    private static MediaResourceDO passedCover() {
+        return cover(MediaResourceStatus.PASSED);
+    }
+
+    private static MediaResourceDO adminImage() {
+        MediaResourceDO resource = new MediaResourceDO();
+        resource.setId(4L);
+        resource.setScene(ImageScene.ADMIN.name());
+        resource.setObjectKey(BACKGROUND_KEY);
+        resource.setStatus(MediaResourceStatus.UPLOADED.name());
+        return resource;
+    }
+
+    private static RoomBackgroundDO catalog() {
+        RoomBackgroundDO row = new RoomBackgroundDO();
+        row.setId(2L);
+        row.setName("Night");
+        row.setObjectKey(BACKGROUND_KEY);
+        row.setEnabled(1);
+        return row;
+    }
+
+    private static RoomInfoDO room(long id, String coverKey) {
+        RoomInfoDO row = new RoomInfoDO();
+        row.setId(id);
+        row.setRoomNo("4829173");
+        row.setOwnerUserId("37261948");
+        row.setRoomName("Night Talk");
+        row.setCoverKey(coverKey);
+        row.setCountryCode("SA");
+        row.setAccessType("OPEN");
+        row.setSeatCount(12);
+        row.setStatus(RoomStatus.ACTIVE.name());
+        row.setCreated(LocalDateTime.of(2026, 12, 14, 12, 0));
+        return row;
+    }
+}
