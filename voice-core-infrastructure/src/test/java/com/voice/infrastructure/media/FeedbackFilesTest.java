@@ -76,9 +76,11 @@ class FeedbackFilesTest {
     void imageFormatsAreShared() {
         var service = new S3MediaStorageService(mock(ObjectStore.class), new MediaStorageProperties());
         for (ImageScene scene : ImageScene.values()) {
-            var file = service.uploadImage(new MediaUpload(scene, container("avif"), 20));
+            var file = service.uploadImage(new MediaUpload(scene, container("avif"), 50L * 1024 * 1024));
             assertEquals("image/avif", file.getContentType());
             assertTrue(file.getObjectKey().endsWith(".avif"));
+            assertThrows(BizException.class, () -> service.uploadImage(
+                    new MediaUpload(scene, container("avif"), 50L * 1024 * 1024 + 1)));
         }
     }
 

@@ -1,11 +1,12 @@
 package com.voice.user.im.service.impl;
 
-import com.voice.infrastructure.redis.RedisBatch;
 import com.voice.common.error.BizException;
 import com.voice.common.error.ErrorCode;
+import com.voice.common.transaction.AfterCommit;
 import com.voice.infrastructure.agora.AgoraChatClient;
 import com.voice.infrastructure.agora.AgoraChatProperties;
 import com.voice.infrastructure.agora.AgoraChatTokens;
+import com.voice.infrastructure.redis.RedisBatch;
 import com.voice.user.dao.UserAccountMapper;
 import com.voice.user.dataobject.UserAccountDO;
 import com.voice.user.enums.AccountStatus;
@@ -16,11 +17,11 @@ import com.voice.user.im.enums.ImRegisterStatus;
 import com.voice.user.im.model.ImCredential;
 import com.voice.user.im.model.ImProfileView;
 import com.voice.user.im.service.ImAccountService;
+import com.voice.user.manager.CommittedTasks;
 import jakarta.annotation.Resource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
-import com.voice.common.transaction.AfterCommit;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -35,6 +36,12 @@ import java.util.List;
  */
 @Service
 public class ImAccountServiceImpl implements ImAccountService {
+    /** 本地登记和远端注册。 */
+    @Resource
+    private ImRegistration registration;
+    /** 提交回调不得占用原连接等待新事务。 */
+    @Resource
+    private CommittedTasks tasks;
     /** 同环境实例共享进度，不同环境独立扫描。 */
     @org.springframework.beans.factory.annotation.Value("${voice.jobs.prefix:voice}")
     private String jobPrefix;
@@ -66,10 +73,9 @@ public class ImAccountServiceImpl implements ImAccountService {
 
     @Override
     public void enqueue(String userId) {
-        chatSupport.insertPending(userId);
+        registration.insertPending(userId);
         // 待注册记录已随业务提交，远端异常由定时任务再次处理。
-        AfterCommit.recoverable(() -> registerRemote(userId),
-                ex -> LOG.warn("IM 注册等待补偿 userId={} type={}", userId, ex.getClass().getSimpleName()));
+        AfterCommit.run(() -> tasks.register(() -> registration.registerRemote(userId)));
     }
 
     @Override
@@ -81,26 +87,31 @@ public class ImAccountServiceImpl implements ImAccountService {
 
     /** 扫到末尾再回头处理本批未成功的记录。 */
     private Long registerBatch(long cursor, java.util.concurrent.atomic.AtomicInteger sent) {
-        List<UserImAccountDO> rows = accounts.listUnregisteredAfter(cursor, FLUSH_LIMIT);
+        int limit = Math.min(FLUSH_LIMIT, tasks.registrationCapacity());
+        if (limit == 0) {
+            return cursor;
+        }
+        List<UserImAccountDO> rows = accounts.listUnregisteredAfter(cursor, limit);
+        long accepted = cursor;
         for (UserImAccountDO row : rows) {
-            // 没有业务用户号无法对应声网用户，这条留到数据修好再补。
-            if (row.getUserId() == null) {
-                continue;
-            }
-            // 只有这次真正变成 REGISTERED 才计入，失败的下一轮再扫。
-            if (registerRemote(row.getUserId())) {
+            String userId = row.getUserId();
+            if (userId != null) {
+                // 游标锁内只投递，账号锁与远程注册都在工作线程执行。
+                if (!tasks.register(() -> registration.registerRemote(userId))) {
+                    return accepted;
+                }
                 sent.incrementAndGet();
             }
+            accepted = row.getId();
         }
-        // 长期失败的前一批不能挡住后面的账号，扫到末尾再回头重试。
-        return rows.size() < FLUSH_LIMIT ? null : rows.getLast().getId();
+        return rows.size() < limit ? null : accepted;
     }
 
     @Override
     public ImCredential credential(UserAccountDO account) {
         requireActive(account);
         // 声网没配好或远端注册失败，都不能签发还能连上的凭证。
-        if (!chat.ready() || !registerRemote(account.getUserId())) {
+        if (!chat.ready() || !registration.registerRemote(account.getUserId())) {
             throw new BizException(ErrorCode.IM_UNAVAILABLE);
         }
         UserImAccountDO row = accounts.getByUserId(account.getUserId());
@@ -149,7 +160,7 @@ public class ImAccountServiceImpl implements ImAccountService {
     @Override
     public void ensureRegistered(String userId) {
         // 私聊前双方都要在声网上有号。没配好或注册失败就不能继续。
-        if (!chat.ready() || !registerRemote(userId)) {
+        if (!chat.ready() || !registration.registerRemote(userId)) {
             throw new BizException(ErrorCode.IM_UNAVAILABLE);
         }
     }
@@ -206,15 +217,6 @@ public class ImAccountServiceImpl implements ImAccountService {
             // 远端封禁失败不能回滚本地封禁，下次再补。
             LOG.warn("声网 Chat 封禁失败 username={}", username);
         }
-    }
-
-    /**
-     * 本地没有行就先插 PENDING。远端成功则写 uuid。
-     *
-     * @return 已经 REGISTERED
-     */
-    boolean registerRemote(String userId) {
-        return chatSupport.registerRemote(userId);
     }
 
     /**

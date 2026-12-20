@@ -1,6 +1,6 @@
 -- 退房、切房、解散和超时清理共用的退出逻辑。依赖 context 的键名函数和 emit 的广播函数。
 -- leave(u, closingRoom) 按用户号清理会话。仅解散时传入原房间号 closingRoom。
--- 已清理返回 true。没有房间索引或用户已切离待解散房间时返回 false。
+-- 已清理返回撤权任务键，拉黑时可优先处理。没有房间索引或用户已切离待解散房间时返回 false。
 
 -- TIME 返回秒和微秒。整个入口共用一次换算后的毫秒时间，批量清理时所有成员采用相同的判定时刻。
 local clock = call('TIME')
@@ -14,7 +14,8 @@ local function leave(u,closingRoom)
     if not r or (closingRoom and closingRoom~=r) then return false end
     local p = prefix(r)
     -- 把旧声网编号加入撤权队列，分数为首次可领取时间。Java 异步处理，避免误撤新会话的凭证。
-    call('ZADD',base..'heartbeat:revoke',now,'revoke:'..r..':'..rtc..':'..now)
+    local task = 'revoke:'..r..':'..rtc..':'..now
+    call('ZADD',base..'heartbeat:revoke',now,task)
     -- 待确认和已确认会话都占用用户索引及全局心跳，退出时两处都要删除。
     call('DEL',key)
     call('ZREM',beats,u)
@@ -30,5 +31,5 @@ local function leave(u,closingRoom)
         -- 解散时已经发布整房事件，不能再为每位成员重复广播离房。
         if not closingRoom then emit(r,u,'ROOM_MEMBER_LEFT') end
     end
-    return true
+    return task
 end

@@ -1,7 +1,9 @@
 package com.voice.user.dao;
 
+import com.voice.user.model.LoginAccount;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.voice.user.dataobject.UserAccountDO;
+import com.voice.user.model.command.CompleteProfileCommand;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
@@ -82,6 +84,50 @@ public interface UserAccountMapper extends BaseMapper<UserAccountDO> {
             """)
     UserAccountDO getByUserId(@Param("userId") String userId);
 
+    /** 建房时先锁定同一个房主账号，再检查其建房资格，避免并发重复建房。 */
+    @Select("SELECT user_id, account_type, status, country_code FROM user_account WHERE user_id=#{userId} FOR UPDATE")
+    UserAccountDO lockRoomOwner(@Param("userId") String userId);
+
+    /** 成员需要区分游客，注销账号由业务层保留名单位置、隐藏资料。 */
+    @Select("""
+            <script>
+            SELECT user_id, nickname, avatar_key, status, account_type FROM user_account WHERE user_id IN
+            <foreach collection="userIds" item="uid" open="(" separator="," close=")">#{uid}</foreach>
+            </script>
+            """)
+    List<UserAccountDO> listMemberProfiles(@Param("userIds") List<String> userIds);
+
+    /** 动态作者、评论及回复展示只取公开字段和可见性判定列。 */
+    @Select("""
+            <script>
+            SELECT id, user_id, nickname, avatar_key, status FROM user_account WHERE user_id IN
+            <foreach collection="userIds" item="uid" open="(" separator="," close=")">#{uid}</foreach>
+            </script>
+            """)
+    List<UserAccountDO> listMomentProfiles(@Param("userIds") List<String> userIds);
+
+    /** App 的身份和本人中心共用本次认证快照，避免查注册设备和时间字段。 */
+    @Select("""
+            SELECT id, user_id, account_type, status, login_method, nickname, introduction,
+                   avatar_key, background_key, gender, birth_date, country_code
+            FROM user_account WHERE user_id=#{userId}
+            """)
+    LoginAccount loginAccount(@Param("userId") String userId);
+
+    /** 长连接握手只核对实时账号状态。 */
+    @Select("SELECT status FROM user_account WHERE user_id=#{userId}")
+    String loginStatus(@Param("userId") String userId);
+
+    /** 按页批量查房间黑名单展示字段，注销账号不再展示资料。 */
+    @Select("""
+            <script>
+            SELECT user_id, nickname, avatar_key FROM user_account
+            WHERE status != 'CANCELLED' AND user_id IN
+            <foreach collection="userIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+            </script>
+            """)
+    List<UserAccountDO> listRoomProfiles(@Param("userIds") List<String> userIds);
+
     /**
      * 按 8 位用户号批量读取。调用方保证列表非空。
      *
@@ -119,6 +165,37 @@ public interface UserAccountMapper extends BaseMapper<UserAccountDO> {
             </script>
             """)
     List<UserAccountDO> listPublicAvatars(@Param("userIds") List<String> userIds);
+
+    /** 仅关联操作读取账号当前图片、国家、资格和注册维度，持锁至关联写入提交。 */
+    @Select("""
+            SELECT id, user_id, account_type, status, country_code, avatar_key, background_key,
+                   register_device_id, register_ip
+            FROM user_account WHERE user_id = #{userId} FOR UPDATE
+            """)
+    UserAccountDO lockProfile(@Param("userId") String userId);
+
+    /** 独立编辑不读取整行快照。未传字段不在 SET 中，空简介明确写为 NULL。 */
+    @Update("""
+            <script>
+            UPDATE user_account SET nickname=#{profile.nickname}, gender=#{profile.gender},
+              birth_date=#{profile.birthDate}
+              <if test="profile.introduction != null">, introduction=NULLIF(#{profile.introduction}, '')</if>
+              <if test="profile.countryCode != null">, country_code=#{profile.countryCode}</if>
+            WHERE user_id=#{userId} AND status IN ('INCOMPLETE','NORMAL')
+            </script>
+            """)
+    int updateProfile(@Param("userId") String userId, @Param("profile") CompleteProfileCommand profile);
+
+    /** 领取名额只允许从未完成状态迁移一次。 */
+    @Update("""
+            UPDATE user_account SET status='NORMAL', profile_completed_at=#{time}
+            WHERE id=#{id} AND account_type='REGULAR' AND status='INCOMPLETE'
+            """)
+    int completeProfile(@Param("id") long id, @Param("time") LocalDateTime time);
+
+    /** 只改注销字段，首次注销的时间不能被重试覆盖。 */
+    @Update("UPDATE user_account SET status='CANCELLED', cancelled_at=#{time} WHERE user_id=#{userId} AND status!='CANCELLED'")
+    int cancel(@Param("userId") String userId, @Param("time") LocalDateTime time);
 
     /** 登录补图不能绕过待审或拒绝时的空默认头像。只检查当前用户最近一次头像申请。 */
     @Update("""

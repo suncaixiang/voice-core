@@ -12,12 +12,8 @@ import org.apache.ibatis.annotations.Update;
  */
 @Mapper
 public interface UserSettingMapper {
-    /**
-     * 读取唯一的一行设置。
-     *
-     * @return 用户设置，没有这一行时为空
-     */
-    @Select("""
+    /** 普通读取与写入前的锁定读取共用完整字段。 */
+    String DETAIL = """
             SELECT id, device_register_limit, ip_register_limit,
                    default_background_key, default_moment_key,
                    default_avatar_male_key, default_avatar_female_key, default_avatar_undisclosed_key,
@@ -25,8 +21,19 @@ public interface UserSettingMapper {
                    created, modified
             FROM user_setting
             WHERE id = 1
-            """)
+            """;
+
+    /**
+     * 读取唯一的一行设置。
+     *
+     * @return 用户设置，没有这一行时为空
+     */
+    @Select(DETAIL)
     UserSettingDO getSingleton();
+
+    /** 按配置主键取得最新值，锁保持到修改与审计快照生成结束。 */
+    @Select(DETAIL + " FOR UPDATE")
+    UserSettingDO lockSingleton();
 
     /**
      * 修改注册上限、关注上限、好友上限和默认图。

@@ -1,0 +1,278 @@
+package com.voice.room.service.impl;
+
+import com.voice.room.enums.RoomOperationType;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.voice.user.model.CoverReviewed;
+import com.voice.room.dataobject.RoomOperationLogDO;
+import com.voice.room.dao.RoomOperationLogMapper;
+import com.voice.room.model.command.RoomInfoCommand;
+import com.voice.room.model.command.RoomSessionCommand;
+import com.voice.room.dao.RoomAdminMapper;
+import com.voice.room.dao.RoomBlacklistMapper;
+import com.voice.room.dao.RoomInfoMapper;
+import com.voice.room.dataobject.RoomInfoDO;
+import com.voice.config.service.SensitiveWordService;
+import com.voice.common.error.BizException;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.BeforeEach;
+import org.mockito.ArgumentCaptor;
+
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.springframework.test.util.ReflectionTestUtils.setField;
+
+/**
+ * 房间资料、独立麦位设置和黑名单权限回归。
+ *
+ * @author scx
+ */
+class RoomManagementTest {
+    /** 房主的已确认会话。 */
+    private final RoomSessionCommand owner = new RoomSessionCommand("0123456", "12345678", "login", "sid", "REGULAR", "NORMAL");
+    /** 当前房间。 */
+    private final RoomInfoDO room = new RoomInfoDO();
+    /** 锁内鉴权。 */
+    private final RoomAccessPolicy access = mock(RoomAccessPolicy.class);
+    /** 资料写入。 */
+    private final RoomInfoMapper rooms = mock(RoomInfoMapper.class);
+    /** 操作日志。 */
+    private final RoomOperationLogService history = mock(RoomOperationLogService.class);
+
+    /** 初始化当前角色和房间。 */
+    @BeforeEach
+    void setup() {
+        room.setRoomNo(owner.roomNo());
+        room.setOwnerUserId(owner.userId());
+        when(access.lockManagedRoom(owner)).thenReturn(room);
+    }
+
+    /** 组合表情按可见字符校验，屏蔽后和历史短名称都能再次编辑。 */
+    @Test
+    void textLimitsAndMaskedNames() {
+        var words = mock(SensitiveWordService.class);
+        when(words.masker()).thenReturn(text -> "test".equals(text) ? "**" : text);
+        var support = new RoomInfoSupport(null, words);
+        String emoji = "👍🏽";
+        org.junit.jupiter.api.Assertions.assertEquals(emoji.repeat(30), support.name(emoji.repeat(30)));
+        org.junit.jupiter.api.Assertions.assertEquals(emoji.repeat(200), support.introduction(emoji.repeat(200)));
+        org.junit.jupiter.api.Assertions.assertEquals(emoji.repeat(300), support.announcement(emoji.repeat(300)));
+        org.junit.jupiter.api.Assertions.assertEquals("****", support.name("test"));
+        org.junit.jupiter.api.Assertions.assertEquals("**", RoomInfoSupport.historicalName("**"));
+        assertThrows(BizException.class, () -> support.name("**"));
+        assertThrows(BizException.class, () -> support.announcement(emoji.repeat(301)));
+    }
+
+    /** 列表查询不占房间写锁，读取当前页目标资料后按原顺序返回。 */
+    @Test
+    void blacklistPageDoesNotLockRoom() {
+        var service = new RoomBlacklistServiceImpl();
+        var events = mock(RoomEventPublisher.class);
+        setField(service, "publisher", events);
+        var blocks = mock(RoomBlacklistMapper.class);
+        var accounts = mock(com.voice.user.dao.UserAccountMapper.class);
+        setField(service, "access", access);
+        setField(service, "blocks", blocks);
+        setField(service, "accounts", accounts);
+        var item = new com.voice.room.dataobject.RoomBlacklistDO();
+        item.setId(1L);
+        item.setCreated(java.time.LocalDateTime.now());
+        item.setUserId("87654321");
+        item.setOperatorUserId(owner.userId());
+        when(blocks.page(owner.roomNo(), null, 2)).thenReturn(java.util.List.of(item, item));
+        var page = service.list(owner, null, 1);
+        verify(access).requireManagedRoom(owner);
+        verify(access, org.mockito.Mockito.never()).lockManagedRoom(owner);
+        verify(accounts).listRoomProfiles(java.util.List.of("87654321"));
+        assertNotNull(page.nextCursor());
+        assertNull(page.items().getFirst().nickname());
+    }
+
+    /** 沿用封面时无需访问审核，空值清掉原有公告和简介。 */
+    @Test
+    void clearsOptionalFieldsOnly() {
+        var service = new RoomInfoServiceImpl();
+        var words = mock(SensitiveWordService.class);
+        when(words.masker()).thenReturn(java.util.function.UnaryOperator.identity());
+        setField(service, "userTransactionManager", mock(org.springframework.transaction.PlatformTransactionManager.class));
+        setField(service, "access", access);
+        setField(service, "rooms", rooms);
+        var publisher = mock(RoomEventPublisher.class);
+        setField(service, "publisher", publisher);
+        setField(service, "history", history);
+        setField(service, "sensitiveWords", words);
+        room.setCoverKey("original");
+        room.setRoomName("Night");
+        var command = new RoomInfoCommand();
+        command.setCoverKey("original");
+        var modified = java.time.LocalDateTime.of(2026, 12, 18, 9, 30);
+        room.setModified(modified);
+        when(rooms.updateInfo(org.mockito.ArgumentMatchers.any())).thenReturn(1);
+        command.setRoomName("Night");
+        command.setIntroduction(" ");
+        service.update(owner, command);
+        verifyNoInteractions(rooms, history, publisher);
+        room.setIntroduction("old");
+        room.setAnnouncement("old");
+        service.update(owner, command);
+        var saved = ArgumentCaptor.forClass(RoomInfoDO.class);
+        verify(rooms).updateInfo(saved.capture());
+        org.junit.jupiter.api.Assertions.assertEquals(modified, saved.getValue().getModified());
+        verify(publisher).changed(owner.roomNo(), "introduction", "announcement");
+        assertNull(saved.getValue().getIntroduction());
+        assertNull(saved.getValue().getAnnouncement());
+        command.setAnnouncement("😀".repeat(301));
+        assertThrows(BizException.class, () -> service.update(owner, command));
+    }
+
+    /** 词表只加载一次，原短名在等待期间变化时不能覆盖新名称。 */
+    @Test
+    void filtersBeforeLockAndRechecksShortName() {
+        var service = new RoomInfoServiceImpl();
+        var words = mock(SensitiveWordService.class);
+        var manager = mock(org.springframework.transaction.PlatformTransactionManager.class);
+        setField(service, "userTransactionManager", manager);
+        setField(service, "sensitiveWords", words);
+        setField(service, "access", access);
+        when(words.masker()).thenReturn(java.util.function.UnaryOperator.identity());
+        room.setRoomName("NewName");
+        var command = new RoomInfoCommand();
+        command.setRoomName("**");
+        command.setIntroduction("one");
+        command.setAnnouncement("two");
+        command.setCoverKey("old");
+        assertThrows(BizException.class, () -> service.update(owner, command));
+        var order = org.mockito.Mockito.inOrder(words, manager, access);
+        order.verify(words).masker();
+        order.verify(manager).getTransaction(org.mockito.ArgumentMatchers.any());
+        order.verify(access).lockManagedRoom(owner);
+        verify(words).masker();
+    }
+
+    /** 按锁内更新时间更新未命中时终止操作，不记录成功日志或发布通知。 */
+    @Test
+    void rejectsMissedUpdateWithoutSideEffects() {
+        var service = new RoomInfoServiceImpl();
+        var words = mock(SensitiveWordService.class);
+        var publisher = mock(RoomEventPublisher.class);
+        setField(service, "access", access);
+        setField(service, "rooms", rooms);
+        setField(service, "sensitiveWords", words);
+        setField(service, "history", history);
+        setField(service, "publisher", publisher);
+        room.setModified(java.time.LocalDateTime.of(2026, 12, 18, 9, 30));
+        room.setCoverKey("original");
+        room.setRoomName("Night");
+        var command = new RoomInfoCommand();
+        command.setCoverKey("original");
+        command.setRoomName("Morning");
+        when(words.masker()).thenReturn(java.util.function.UnaryOperator.identity());
+        setField(service, "userTransactionManager", mock(org.springframework.transaction.PlatformTransactionManager.class));
+        when(rooms.updateInfo(org.mockito.ArgumentMatchers.any())).thenReturn(0);
+        var conflict = assertThrows(BizException.class, () -> service.update(owner, command));
+        org.junit.jupiter.api.Assertions.assertEquals(com.voice.common.error.ErrorCode.CONFLICT, conflict.errorCode());
+        verifyNoInteractions(history, publisher);
+    }
+
+    /** 密码日志不含口令，人工审核仅刷新仍在使用的封面。 */
+    @Test
+    void logsOnlyCurrentCoverAndNeverStoresPassword() {
+        var log = new RoomOperationLogService();
+        var mapper = mock(RoomOperationLogMapper.class);
+        var publisher = mock(RoomEventPublisher.class);
+        var listener = new RoomCoverReviewListener();
+        setField(listener, "rooms", rooms);
+        setField(listener, "history", log);
+        setField(log, "logs", mapper);
+        setField(listener, "publisher", publisher);
+        setField(log, "json", new ObjectMapper());
+        room.setPasswordHash("private");
+        log.record(room, owner.userId(), RoomOperationType.CHANGE_PASSWORD, null, null);
+        room.setCoverKey("new");
+        room.setStatus("ACTIVE");
+        when(rooms.lock(owner.roomNo())).thenReturn(room);
+        when(rooms.roomsUsingCover("old")).thenReturn(java.util.List.of(owner.roomNo()));
+        listener.reviewed(new CoverReviewed("old", "REVIEWING", "PASSED", null));
+        verifyNoInteractions(publisher);
+        when(rooms.roomsUsingCover("new")).thenReturn(java.util.List.of(owner.roomNo()));
+        listener.reviewed(new CoverReviewed("new", "PASSED", "REJECTED", 9L));
+        verify(publisher).changed(owner.roomNo(), "coverUrl");
+        var records = ArgumentCaptor.forClass(RoomOperationLogDO.class);
+        verify(mapper, org.mockito.Mockito.times(2)).insert(records.capture());
+        var password = records.getAllValues().getFirst();
+        org.junit.jupiter.api.Assertions.assertEquals("OWNER", password.getOperatorRole());
+        assertNull(password.getAfterData());
+        assertNull(password.getBeforeData());
+        var review = records.getValue();
+        org.junit.jupiter.api.Assertions.assertEquals(9L, review.getOperatorAdminId());
+    }
+
+    /** 自由上麦也能单独修改排麦方式，非法枚举不会写入其他字段。 */
+    @Test
+    void independentSeatSettings() {
+        var service = new RoomSeatSettingServiceImpl();
+        setField(service, "access", access);
+        setField(service, "rooms", rooms);
+        setField(service, "publisher", mock(RoomEventPublisher.class));
+        setField(service, "history", history);
+        room.setSeatMode("FREE");
+        room.setQueueMode("AUTO");
+        room.setSeatCount(6);
+        service.updateQueueMode(owner, "MANUAL");
+        service.updateSeatMode(owner, "FREE");
+        assertThrows(BizException.class, () -> service.updateSeatCount(owner, 8));
+        assertThrows(BizException.class, () -> service.updateSeatMode(owner, "AUTO"));
+        assertThrows(BizException.class, () -> service.updateQueueMode(owner, "FREE"));
+        verify(rooms).updateQueueMode(owner.roomNo(), "MANUAL");
+        verifyNoMoreInteractions(rooms);
+    }
+
+    /** 管理员不能拉黑房主和其他管理员，房主拉黑管理员会一并撤权。 */
+    @Test
+    void onlyOwnerCanBlockAdmin() {
+        var service = new RoomBlacklistServiceImpl();
+        var events = mock(RoomEventPublisher.class);
+        setField(service, "publisher", events);
+        var snapshots = mock(RoomSnapshots.class);
+        var roleCache = mock(RoomRoleCache.class);
+        var blocks = mock(RoomBlacklistMapper.class);
+        var admins = mock(RoomAdminMapper.class);
+        var cache = mock(RoomBlacklistStore.class);
+        setField(service, "access", access);
+        setField(service, "snapshots", snapshots);
+        setField(service, "roleCache", roleCache);
+        setField(service, "admins", admins);
+        setField(service, "blocks", blocks);
+        setField(service, "history", history);
+        var removals = mock(RoomRemovalService.class);
+        setField(service, "removals", removals);
+        when(snapshots.onlineSession(owner.roomNo(), "87654321")).thenReturn("sid");
+        setField(service, "cache", cache);
+        var manager = new RoomSessionCommand(owner.roomNo(), "12345679", "login", "sid", "REGULAR", "NORMAL");
+        when(access.lockManagedRoom(manager)).thenReturn(room);
+        String user = "87654321";
+        when(snapshots.online(owner.roomNo(), user)).thenReturn(true);
+        when(admins.isAdmin(owner.roomNo(), user)).thenReturn(true);
+        assertThrows(BizException.class, () -> service.add(manager, owner.userId()));
+        assertThrows(BizException.class, () -> service.add(manager, manager.userId()));
+        assertThrows(BizException.class, () -> service.add(manager, user));
+        assertThrows(BizException.class, () -> service.add(owner, "11111111"));
+        verifyNoInteractions(history, cache);
+        service.add(owner, user);
+        verify(admins).remove(owner.roomNo(), user);
+        verify(roleCache).invalidateAdmins(owner.roomNo());
+        verify(blocks).add(owner.roomNo(), user, owner.userId());
+        verify(removals).enqueue(owner.roomNo(), user, "sid");
+        verify(events).roleChanged(owner.roomNo(), user, com.voice.room.enums.RoomRole.MEMBER);
+        verify(cache).invalidate(owner.roomNo());
+        when(blocks.remove(owner.roomNo(), user)).thenReturn(1);
+        service.remove(manager, user);
+        verify(removals).finishPending(owner.roomNo(), user);
+        verify(cache, org.mockito.Mockito.times(2)).invalidate(owner.roomNo());
+    }
+}

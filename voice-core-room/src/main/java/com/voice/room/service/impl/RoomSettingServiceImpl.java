@@ -1,5 +1,6 @@
 package com.voice.room.service.impl;
 
+import com.voice.config.model.ConfigChange;
 import com.voice.common.error.BizException;
 import com.voice.common.error.ErrorCode;
 import com.voice.common.text.Texts;
@@ -50,16 +51,26 @@ public class RoomSettingServiceImpl implements RoomSettingService {
     }
 
     @Override
-    public void update(RoomSetting setting) {
+    @org.springframework.transaction.annotation.Transactional(transactionManager = "userTransactionManager")
+    public ConfigChange<RoomSetting> update(RoomSetting setting) {
         validateLimits(setting);
         validateModes(setting.getDefaultSeatMode(), setting.getDefaultQueueMode());
         String key = Texts.blankToNull(setting.getDefaultRoomCoverKey());
         setting.setDefaultRoomCoverKey(AdminImages.requireUploaded(resources, key, "默认房间封面不正确"));
+        RoomSetting before = settings.lockSingleton();
+        if (before == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "房间设置不存在");
+        }
+        // 未传上麦方式时只沿用锁内的值，审计和实际写入保持一致。
+        if (setting.getDefaultSeatMode() == null) {
+            setting.setDefaultSeatMode(before.getDefaultSeatMode());
+        }
         if (settings.update(setting) == 0) {
             throw new BizException(ErrorCode.NOT_FOUND, "房间设置不存在");
         }
         // 仅在数据库更新成功后切换版本，防止旧封面继续出现在列表中。
         cache.clear(KEY);
+        return new ConfigChange<>(before, setting);
     }
 
     /** 管理员名额由运营指定，默认麦位数须符合房间支持的枚举。 */

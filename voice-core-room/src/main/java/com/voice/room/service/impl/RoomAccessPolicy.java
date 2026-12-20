@@ -13,14 +13,18 @@ import com.voice.user.dataobject.UserAccountDO;
 import com.voice.user.enums.AccountStatus;
 import com.voice.user.enums.AccountType;
 import jakarta.annotation.Resource;
+import org.springframework.stereotype.Component;
 
 /**
  * 统一房间准入、房主复核以及管理员任命资格。在线身份始终按当前会话核对。
  *
  * @author scx
  */
-@org.springframework.stereotype.Component
+@Component
 class RoomAccessPolicy {
+    /** 房间准入黑名单。 */
+    @jakarta.annotation.Resource
+    private RoomBlacklistStore blacklist;
     /** 同一房间的新增任命在行锁内按最新上限校验，房主不占名额。 */
     @Resource
     private RoomSettingService settings;
@@ -30,9 +34,12 @@ class RoomAccessPolicy {
     /** 任命管理员时读取目标账号的最新状态。 */
     @Resource
     private UserAccountMapper accounts;
-    /** 在线状态和房间角色以服务端会话为准。 */
+    /** 登录对应的房间会话。 */
     @Resource
-    private RoomMemberStore store;
+    private RoomSessionStore sessionStore;
+    /** 在线状态和头像快照。 */
+    @Resource
+    private RoomSnapshots snapshots;
     /** 管理操作与撤权、解散使用同一把房间行锁。 */
     @Resource
     private RoomMemberSnapshot snapshot;
@@ -67,6 +74,12 @@ class RoomAccessPolicy {
         }
     }
 
+    /** 申请和确认在验密前先检查黑名单。已确认会话在原子读取时检查，无需额外请求。 */
+    void requireAdmission(RoomSessionCommand command) {
+        requireAccess(command.roomNo(), command);
+        blacklist.requireAllowed(command.roomNo(), command.userId());
+    }
+
     /** 锁定房间后比对数据库中的房主，已删除房间不暴露原房主。 */
     static void requireOwner(RoomInfoDO room, String userId) {
         if (room == null) {
@@ -77,11 +90,22 @@ class RoomAccessPolicy {
         }
     }
 
+    /** 名单查询按已确认会话复核管理身份，避免持有主表排他锁查询账号。 */
+    void requireManagedRoom(RoomSessionCommand operator) {
+        RoomInfoDO room = rooms.getByRoomNo(operator.roomNo());
+        if (room == null || !com.voice.room.enums.RoomStatus.ACTIVE.matches(room.getStatus())) {
+            throw new BizException(ErrorCode.NOT_FOUND);
+        }
+        if (!operator.userId().equals(room.getOwnerUserId()) && !relations.canEdit(operator.roomNo(), operator.userId())) {
+            throw new BizException(ErrorCode.ROOM_PERMISSION_DENIED);
+        }
+    }
+
     /** 在业务事务内锁定有效房间，复核房主或管理员的当前会话及数据库授权。 */
     RoomInfoDO lockManagedRoom(RoomSessionCommand operator) {
         RoomInfoDO room = snapshot.lock(operator.roomNo());
         // 等待行锁期间可能已离房或被撤权，不能沿用请求入口的角色。
-        RoomRole role = store.verify(room.getRoomNo(), operator).roomRole();
+        RoomRole role = sessionStore.verify(room.getRoomNo(), operator).roomRole();
         boolean owner = role == RoomRole.OWNER && room.getOwnerUserId().equals(operator.userId());
         boolean admin = role == RoomRole.ADMIN && relations.isAdmin(room.getRoomNo(), operator.userId());
         if (!AccountType.REGULAR.matches(operator.accountType()) || !AccountStatus.NORMAL.matches(operator.status())
@@ -102,7 +126,7 @@ class RoomAccessPolicy {
     /** 在事务内复核当前会话身份，游客不能变更管理员。 */
     void verifyOwner(RoomSessionCommand operator) {
         if (!AccountType.REGULAR.matches(operator.accountType()) || !AccountStatus.NORMAL.matches(operator.status())
-                || store.verify(operator.roomNo(), operator).roomRole() != RoomRole.OWNER) {
+                || sessionStore.verify(operator.roomNo(), operator).roomRole() != RoomRole.OWNER) {
             throw new BizException(ErrorCode.ROOM_PERMISSION_DENIED);
         }
     }
@@ -112,13 +136,14 @@ class RoomAccessPolicy {
      */
     void checkTarget(String roomNo, String targetUserId, int count) {
         // 在房间行锁内直接读取数据库配置，避免缓存中的旧上限影响新增任命。
+        blacklist.requireAllowed(roomNo, targetUserId);
         if (count >= settings.get().getAdminLimit()) {
             throw new BizException(ErrorCode.ROOM_ADMIN_LIMIT);
         }
         UserAccountDO user = accounts.getByUserId(targetUserId);
         // 必须是在房的正常正式账号。
         if (user == null || !AccountType.REGULAR.matches(user.getAccountType())
-                || !AccountStatus.NORMAL.matches(user.getStatus()) || !store.online(roomNo, targetUserId)) {
+                || !AccountStatus.NORMAL.matches(user.getStatus()) || !snapshots.online(roomNo, targetUserId)) {
             throw new BizException(ErrorCode.TARGET_USER_UNAVAILABLE);
         }
     }

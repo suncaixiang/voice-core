@@ -1,5 +1,6 @@
 package com.voice.config.service;
 
+import com.voice.config.model.ConfigChange;
 import com.voice.common.api.OffsetPage;
 import com.voice.config.dataobject.BannerDO;
 import com.voice.config.model.BannerItem;
@@ -44,7 +45,7 @@ public interface BannerService {
      * @param id      主键
      * @param command 要写入的字段
      */
-    void update(long id, BannerCommand command);
+    ConfigChange<BannerCommand> update(long id, BannerCommand command);
 
     /**
      * 某个位置当前生效的 Banner。先读缓存，再按 GMT+3 滤掉还没开始或已经结束的记录。

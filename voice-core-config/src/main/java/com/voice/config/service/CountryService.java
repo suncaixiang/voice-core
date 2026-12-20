@@ -1,5 +1,6 @@
 package com.voice.config.service;
 
+import com.voice.config.model.ConfigChange;
 import com.voice.common.api.OffsetPage;
 import com.voice.config.dataobject.CountryDO;
 import com.voice.config.model.CountryItem;
@@ -44,7 +45,7 @@ public interface CountryService {
      * @param id      主键
      * @param command 要写入的字段
      */
-    void update(long id, CountryCommand command);
+    ConfigChange<CountryCommand> update(long id, CountryCommand command);
 
     /**
      * 启用国家列表。先读缓存，没有缓存时再读库。

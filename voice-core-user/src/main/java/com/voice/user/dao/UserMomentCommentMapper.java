@@ -33,41 +33,23 @@ public interface UserMomentCommentMapper extends BaseMapper<UserMomentCommentDO>
     List<UserMomentCommentDO> listByMoment(@Param("momentId") long momentId, @Param("id") Long id,
             @Param("limit") int limit);
 
-    /**
-     * 这些一级评论下挂着的回复。回复不再嵌套，不会再有更深的子节点。
-     *
-     * @param momentId  动态主键
-     * @param parentIds 一级评论主键
-     * @return 挂在这些一级评论下的回复
-     */
-    @Select("""
-            <script>
-            SELECT * FROM user_moment_comment
-            WHERE moment_id = #{momentId}
-              AND parent_id IN
-            <foreach collection="parentIds" item="id" open="(" separator="," close=")">#{id}</foreach>
-            </script>
-            """)
-    List<UserMomentCommentDO> listByParents(@Param("momentId") long momentId, @Param("parentIds") List<Long> parentIds);
+    /** 回复时按根、目标顺序读取最新记录，与删除互斥。 */
+    @Select("SELECT * FROM user_moment_comment WHERE id=#{id} AND moment_id=#{momentId} FOR SHARE")
+    UserMomentCommentDO share(@Param("momentId") long momentId, @Param("id") long id);
 
-    /**
-     * 把这些仍正常的评论写成已删除。已经删除的行不改。
-     *
-     * @param ids         评论主键
-     * @param deletedAt   删除时间
-     * @param deleteRole  删评角色
-     * @param deletedById 删除人主键
-     * @param modified    更新时间
-     * @return 实际新删条数
-     */
-    @Update("<script>UPDATE user_moment_comment "
-            + "SET status = '" + MomentCommentStatus.DELETED_CODE + "', "
-            + "deleted_at = #{deletedAt}, delete_role = #{deleteRole}, "
-            + "deleted_by_id = #{deletedById}, modified = #{modified} "
-            + "WHERE status = '" + MomentCommentStatus.NORMAL_CODE + "' AND id IN "
-            + "<foreach collection=\"ids\" item=\"id\" open=\"(\" separator=\",\" close=\")\">#{id}</foreach>"
-            + "</script>")
-    int markDeleted(@Param("ids") List<Long> ids, @Param("deletedAt") LocalDateTime deletedAt,
-                    @Param("deleteRole") String deleteRole, @Param("deletedById") String deletedById,
-                    @Param("modified") LocalDateTime modified);
+    /** 条件更新取得目标排他锁，返回值仅表示目标本身是否首次删除。 */
+    @Update("""
+            UPDATE user_moment_comment SET status='DELETED',deleted_at=#{time},delete_role=#{role},deleted_by_id=#{operator}
+            WHERE moment_id=#{momentId} AND id=#{id} AND status='NORMAL'
+            """)
+    int markDeleted(@Param("momentId") long momentId, @Param("id") long id, @Param("time") LocalDateTime time,
+                    @Param("role") String role, @Param("operator") String operator);
+
+    /** 已持有根评论写锁，按挂载关系一次删除所有仍可见的回复。 */
+    @Update("""
+            UPDATE user_moment_comment SET status='DELETED',deleted_at=#{time},delete_role=#{role},deleted_by_id=#{operator}
+            WHERE moment_id=#{momentId} AND parent_id=#{parentId} AND status='NORMAL'
+            """)
+    int deleteReplies(@Param("momentId") long momentId, @Param("parentId") long parentId,
+                      @Param("time") LocalDateTime time, @Param("role") String role, @Param("operator") String operator);
 }

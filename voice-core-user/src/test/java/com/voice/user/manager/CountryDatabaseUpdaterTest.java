@@ -166,7 +166,8 @@ class CountryDatabaseUpdaterTest {
             exchange.close();
         });
         CountryDatabaseUpdater updater = updater(geo(temp.resolve("GeoLite2-Country.mmdb")), archiveUri());
-        assertDoesNotThrow(updater::refreshQuietly);
+        ReflectionTestUtils.setField(updater, "worker", (org.springframework.core.task.TaskExecutor) Runnable::run);
+        assertDoesNotThrow(updater::scheduledRefresh);
     }
 
     private CountryDatabaseUpdater updater(VoiceProperties properties, URI archive) {
@@ -231,5 +232,40 @@ class CountryDatabaseUpdaterTest {
     @FunctionalInterface
     private interface ExchangeHandler {
         void handle(HttpExchange exchange) throws Exception;
+    }
+
+    /** 任务拒绝和任务完成都应释放占位，已排队时不重复提交。 */
+    @Test
+    void overlappingTriggersUseOneSlot() {
+        var updater = updater(new VoiceProperties(), URI.create("http://127.0.0.1:1/download"));
+        var queue = new java.util.ArrayDeque<Runnable>();
+        ReflectionTestUtils.setField(updater, "worker", (org.springframework.core.task.TaskExecutor) task -> {
+            throw new java.util.concurrent.RejectedExecutionException();
+        });
+        updater.startupRefresh();
+        ReflectionTestUtils.setField(updater, "worker", (org.springframework.core.task.TaskExecutor) queue::add);
+        updater.scheduledRefresh();
+        updater.startupRefresh();
+        assertEquals(1, queue.size());
+        queue.removeFirst().run();
+        updater.scheduledRefresh();
+        assertEquals(1, queue.size());
+    }
+
+    /** 校验文件超过上限时，下载的两个临时文件都要清理，原库保留。 */
+    @Test
+    void oversizedChecksumCleansUpBothFiles() throws Exception {
+        var target = temp.resolve("GeoLite2-Country.mmdb");
+        Files.writeString(target, "old-db");
+        startServer(exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            write(exchange, "/checksum".equals(path) ? new byte[513] : new byte[64]);
+        });
+        var updater = updater(geo(target), archiveUri());
+        assertThrows(IOException.class, updater::refresh);
+        assertEquals("old-db", Files.readString(target));
+        try (var files = Files.list(temp)) {
+            assertEquals(java.util.List.of(target), files.toList());
+        }
     }
 }

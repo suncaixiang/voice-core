@@ -1,5 +1,8 @@
 package com.voice.user.service.impl;
 
+import org.springframework.context.ApplicationEventPublisher;
+import com.voice.user.dao.MediaReviewRecordMapper;
+import com.voice.user.model.CoverReviewed;
 import com.voice.common.error.BizException;
 import com.voice.config.service.SensitiveWordService;
 import com.voice.config.service.UserSettingService;
@@ -25,6 +28,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -67,15 +71,15 @@ class MediaReviewDisplayTest {
     /** 换图提交当次就隐藏旧图，首次完善性别时按本次提交值选择默认图。 */
     @Test
     void submissionReturnsDefaultAndBindsReview() {
-        var profiles = new AccountServiceImpl();
+        var writer = new ProfileImageWriter();
+        var profiles = new AccountProfileWriter(accounts, null, mock(SensitiveWordService.class), null, writer, null);
+        ReflectionTestUtils.setField(writer, "accounts", accounts);
         var reviews = mock(MediaReviewService.class);
         var applications = mock(MediaChangeService.class);
-        ReflectionTestUtils.setField(profiles, "accounts", accounts);
-        ReflectionTestUtils.setField(profiles, "mediaReviews", reviews);
-        ReflectionTestUtils.setField(profiles, "mediaChanges", applications);
-        ReflectionTestUtils.setField(profiles, "mediaResources", resources);
-        ReflectionTestUtils.setField(profiles, "userSettings", settings);
-        ReflectionTestUtils.setField(profiles, "sensitiveWords", mock(SensitiveWordService.class));
+        ReflectionTestUtils.setField(writer, "mediaReviews", reviews);
+        ReflectionTestUtils.setField(writer, "mediaChanges", applications);
+        ReflectionTestUtils.setField(writer, "mediaResources", resources);
+        ReflectionTestUtils.setField(writer, "userSettings", settings);
         String key = "avatar/20261216/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png";
         MediaResourceDO image = new MediaResourceDO();
         image.setObjectKey(key);
@@ -84,7 +88,10 @@ class MediaReviewDisplayTest {
         when(reviews.open(image)).thenReturn(7L);
         when(settings.defaultImage(ImageScene.AVATAR, "MALE")).thenReturn("default");
         var request = new CompleteProfileCommand("Alice", null, key, null, "MALE", "2000-01-01", null);
-        assertEquals("default", profiles.updateProfile(account, request).getAvatarKey());
+        account.setStatus("NORMAL");
+        when(accounts.lockProfile(account.getUserId())).thenReturn(account);
+        when(accounts.updateProfile(org.mockito.ArgumentMatchers.eq(account.getUserId()), any())).thenReturn(1);
+        profiles.updateProfile(account.getUserId(), request);
         verify(accounts).updateAvatarKey(1L, "default");
         verify(applications).submit(account.getUserId(), ImageScene.AVATAR, image, "old", 7L);
         verify(reviews).runMachine(List.of(7L));
@@ -97,13 +104,13 @@ class MediaReviewDisplayTest {
         when(settings.defaultImage(ImageScene.AVATAR, "FEMALE")).thenReturn("default");
         service.complete(new MediaReviewDecision(7L, 8L, true, false));
         verify(accounts).updateAvatarKey(1L, "original");
-        verify(changes, never()).updateById(row);
+        verify(changes, never()).finish(row);
         assertEquals("REVIEWING", row.getStatus());
         account.setAvatarKey("original");
         service.complete(new MediaReviewDecision(7L, 8L, false, true));
         verify(accounts).updateAvatarKey(1L, "default");
         assertEquals("REJECTED", row.getStatus());
-        verify(changes).updateById(row);
+        verify(changes).finish(row);
     }
 
     /** 背景图没配默认图时明确清空。机审拒绝后人工仍能恢复原图。 */
@@ -137,10 +144,35 @@ class MediaReviewDisplayTest {
         verify(accounts, never()).updateAvatarKey(1L, "original");
     }
 
+    /** 人工改判当前封面时传递审核人，重复写入同一结论不触发通知。 */
+    @Test
+    void coverReviewKeepsReviewer() {
+        var mapper = mock(MediaResourceMapper.class);
+        when(mapper.applyReview(org.mockito.ArgumentMatchers.anyLong(), any(), any())).thenReturn(1);
+        var reviews = mock(MediaReviewRecordMapper.class);
+        var events = mock(ApplicationEventPublisher.class);
+        var images = new MediaResourceServiceImpl();
+        ReflectionTestUtils.setField(images, "resources", mapper);
+        ReflectionTestUtils.setField(images, "reviews", reviews);
+        ReflectionTestUtils.setField(images, "events", events);
+        var image = new MediaResourceDO();
+        image.setId(8L);
+        image.setScene("ROOM_COVER");
+        image.setObjectKey("cover");
+        image.setStatus("REJECTED");
+        when(mapper.lock(8L)).thenReturn(image);
+        when(reviews.reviewer(8L)).thenReturn(9L);
+        images.complete(8L, true);
+        images.complete(8L, true);
+        verify(events).publishEvent(new CoverReviewed("cover", "REJECTED", "PASSED", 9L));
+        org.mockito.Mockito.verifyNoMoreInteractions(events);
+    }
+
     /** 人工可以双向纠正资源状态，待上传资源不能直接放行。 */
     @Test
     void resourceAllowsCorrectionButNotUnboundUpload() {
         var mapper = mock(MediaResourceMapper.class);
+        when(mapper.applyReview(org.mockito.ArgumentMatchers.anyLong(), any(), any())).thenReturn(1);
         var images = new MediaResourceServiceImpl();
         ReflectionTestUtils.setField(images, "resources", mapper);
         var image = new MediaResourceDO();

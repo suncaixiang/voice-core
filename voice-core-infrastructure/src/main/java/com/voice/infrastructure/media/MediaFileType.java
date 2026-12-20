@@ -17,7 +17,7 @@ record MediaFileType(
         /** 服务端生成的文件后缀，不带点。 */
         String extension
 ) {
-    /** 单个附件最多 50 MB。 */
+    /** 所有上传场景的单文件上限为 50 MiB。 */
     private static final long MAX_BYTES = 50L * 1024 * 1024;
     /** 反馈允许的 MP4 和 QuickTime 容器品牌，排除 M4A、HEIC 等其他格式。 */
     private static final Set<String> VIDEO_BRANDS = Set.of("qt  ", "isom", "iso2", "iso3", "iso4", "iso5", "iso6",
@@ -25,16 +25,13 @@ record MediaFileType(
 
     /** 仅根据场景和文件头确定类型，不使用客户端提供的文件名或 MIME。 */
     static MediaFileType detect(ImageScene scene, byte[] head, long size) {
+        if (size > MAX_BYTES) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "单个文件最多50 MiB");
+        }
         String brand = ImageTypes.boxBrand(head);
         boolean feedback = scene.isFeedback();
-        if (feedback) {
-            if (size > MAX_BYTES) {
-                throw new BizException(ErrorCode.BAD_REQUEST, "单个反馈附件最多50MB");
-            }
-            // 视频与 HEIC、AVIF 共用容器，只有明确的视频品牌才走视频分支。
-            if (brand != null && VIDEO_BRANDS.contains(brand)) {
-                return video(brand, head, size);
-            }
+        if (feedback && brand != null && VIDEO_BRANDS.contains(brand)) {
+            return video(brand, head, size);
         }
         // 其余文件统一按图片识别。反馈附件不接收可嵌入脚本的 SVG。
         String type = ImageTypes.contentType(head, brand);

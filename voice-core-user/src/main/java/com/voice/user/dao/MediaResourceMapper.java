@@ -21,6 +21,10 @@ public interface MediaResourceMapper extends BaseMapper<MediaResourceDO> {
             + "AND status = 'UPLOADED' AND scene = #{scene}")
     int startReview(@Param("id") long id, @Param("scene") String scene);
 
+    /** 资源已在当前事务锁定，审核只能写状态列。 */
+    @Update("UPDATE media_resource SET status=#{target} WHERE id=#{id} AND status=#{previous}")
+    int applyReview(@Param("id") long id, @Param("previous") String previous, @Param("target") String target);
+
     /** 仅在取消尚未人工定案的换图申请时释放资源，允许用户重新提交。 */
     @Update("UPDATE media_resource SET status = 'UPLOADED' WHERE id = #{id} "
             + "AND scene IN ('AVATAR','BACKGROUND') AND status IN ('REVIEWING','PASSED','REJECTED')")

@@ -36,15 +36,15 @@ class OnlineRoomListSupport {
     /** 七位房间号的取值上界，不含该值。 */
     private static final long ROOM_NO_LIMIT = 10_000_000L;
     /** 按房间号读取已确认成员快照。 */
-    private final RoomMemberStore store;
+    private final RoomOnlineIndex onlineIndex;
     /** 批量复核未解散的房间。 */
     private final RoomInfoMapper rooms;
     /** 与普通房间列表共用的卡片转换。 */
     private final RoomCardSupport cards;
 
     /** 房间状态和卡片展示均使用同一份在线快照。 */
-    OnlineRoomListSupport(RoomMemberStore store, RoomInfoMapper rooms, RoomCardSupport cards) {
-        this.store = store;
+    OnlineRoomListSupport(RoomOnlineIndex onlineIndex, RoomInfoMapper rooms, RoomCardSupport cards) {
+        this.onlineIndex = onlineIndex;
         this.rooms = rooms;
         this.cards = cards;
     }
@@ -66,7 +66,7 @@ class OnlineRoomListSupport {
         List<RoomInfoDO> page = new ArrayList<>(size);
         Map<String, RoomOnlinePreview> previews = LinkedHashMap.newLinkedHashMap(size);
         for (int batch = 0; batch < MAX_BATCHES; batch++) {
-            List<RoomOnlinePreview> rows = store.onlineRooms(start, after, limit);
+            List<RoomOnlinePreview> rows = onlineIndex.onlineRooms(start, after, limit);
             start = roundStart(start, rows);
             Map<String, RoomInfoDO> active = activeRooms(rows);
             for (RoomOnlinePreview row : rows) {

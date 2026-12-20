@@ -148,7 +148,7 @@ public class LoginServiceImpl implements LoginService {
         // 先废掉凭证。会话注销失败时账号保持原状，客户端可以重试。
         loginSessions.revoke(account.getUserId());
         presence.invalidateByLogout(account.getUserId());
-        accounts.cancel(account);
+        accounts.cancel(account.getUserId());
         imAccounts.removeQuietly(account.getUserId());
     }
 

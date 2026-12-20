@@ -67,14 +67,13 @@ class UserRelationServiceImplTest {
     @BeforeEach
     void inject() {
         ReflectionTestUtils.setField(relations, "follows", follows);
-        ReflectionTestUtils.setField(relations, "records", records);
-        ReflectionTestUtils.setField(relations, "stats", new RelationStatsSupport(statistics, follows));
-        ReflectionTestUtils.setField(relations, "accounts", accounts);
-        when(provider.current()).thenReturn(limits);
-        ReflectionTestUtils.setField(relations, "limits", provider);
+        var stats = new RelationStatsSupport(statistics, follows);
+        ReflectionTestUtils.setField(relations, "stats", stats);
         ReflectionTestUtils.setField(relations, "redDots", redDots);
-        ReflectionTestUtils.setField(relations, "outbox", outbox);
-        ReflectionTestUtils.setField(relations, "json", new ObjectMapper());
+        ReflectionTestUtils.setField(relations, "writer",
+                new RelationWriter(follows, records, stats, provider, redDots, outbox, new ObjectMapper()));
+        ReflectionTestUtils.setField(relations, "accounts", accounts);
+        when(provider.forFollow()).thenReturn(limits);
         ReflectionTestUtils.setField(relations, "lists", new RelationListSupport());
         ReflectionTestUtils.setField(relations, "transactionManager", transactions);
         when(transactions.getTransaction(any())).thenAnswer(invocation -> new SimpleTransactionStatus());
@@ -125,7 +124,10 @@ class UserRelationServiceImplTest {
         verify(redDots).markUnread("11111111", RedDotType.FOLLOWING);
         verify(redDots).markUnread("22222222", RedDotType.FOLLOWER);
         verify(redDots, never()).markUnread(anyString(), eq(RedDotType.FRIEND));
-        verify(outbox).enqueue(eq("22222222"), eq(OutboxFrameType.USER_FOLLOWED), anyString());
+        verify(outbox).enqueueBatch(eq("11111111"), argThat(frames ->
+                frames.size() == 2 && frames.getLast().type() == OutboxFrameType.USER_RELATION_CHANGED));
+        verify(outbox).enqueueBatch(eq("22222222"), argThat(frames ->
+                frames.size() == 3 && frames.getLast().type() == OutboxFrameType.USER_FOLLOWED));
     }
 
     @Test
@@ -152,7 +154,7 @@ class UserRelationServiceImplTest {
 
         relations.follow("11111111", "22222222");
 
-        verify(provider).current();
+        verify(provider).forFollow();
         verify(limits).assertFriend(1);
         verify(limits).assertTargetFriend(2);
         verify(records).insertRecord(argThat(row -> record(row, "11111111", "22222222", FollowRecordType.FOLLOW)));
@@ -160,7 +162,8 @@ class UserRelationServiceImplTest {
         verify(statistics).replaceCounts(eq("22222222"), eq(5), eq(8L), eq(3), any());
         verify(redDots).markUnread("11111111", RedDotType.FRIEND);
         verify(redDots).markUnread("22222222", RedDotType.FRIEND);
-        verify(outbox).enqueue(eq("11111111"), eq(OutboxFrameType.USER_RELATION_CHANGED), anyString());
+        verify(outbox).enqueueBatch(eq("11111111"), argThat(frames ->
+                frames.getLast().type() == OutboxFrameType.USER_RELATION_CHANGED));
     }
 
     @Test
@@ -410,5 +413,63 @@ class UserRelationServiceImplTest {
     private static boolean freshReadCommitted(TransactionDefinition definition) {
         return definition.getPropagationBehavior() == TransactionDefinition.PROPAGATION_REQUIRES_NEW
                 && definition.getIsolationLevel() == TransactionDefinition.ISOLATION_READ_COMMITTED;
+    }
+
+    /** 操作者主键较大时，锁顺序不能改变边的方向。覆盖四种初始关系及三个动作。 */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "FOLLOW,0,0,1,0", "FOLLOW,1,0,1,0", "FOLLOW,0,1,1,1", "FOLLOW,1,1,1,1",
+            "UNFOLLOW,0,0,0,0", "UNFOLLOW,1,0,0,0", "UNFOLLOW,0,1,0,1", "UNFOLLOW,1,1,0,1",
+            "REMOVE,0,0,0,0", "REMOVE,1,0,1,0", "REMOVE,0,1,0,0", "REMOVE,1,1,1,0"
+    })
+    void relationDirections(String action, int outgoing, int incoming, int nextOut, int nextIn) {
+        String actor = "22222222";
+        String target = "11111111";
+        when(follows.countPair(actor, target)).thenReturn(outgoing);
+        when(follows.countPair(target, actor)).thenReturn(incoming);
+        when(follows.deleteByPair(anyString(), anyString())).thenReturn(1);
+        when(statistics.getByUserId(actor)).thenReturn(counts(actor, outgoing, incoming, outgoing * incoming));
+        when(statistics.getByUserId(target)).thenReturn(counts(target, incoming, outgoing, outgoing * incoming));
+        switch (action) {
+            case "FOLLOW" -> relations.follow(actor, target);
+            case "UNFOLLOW" -> relations.unfollow(actor, target);
+            case "REMOVE" -> relations.removeFollower(actor, target);
+            default -> throw new AssertionError(action);
+        }
+        if (outgoing == nextOut && incoming == nextIn) {
+            verify(follows, never()).insertEdge(anyString(), anyString(), any());
+            verify(follows, never()).deleteByPair(anyString(), anyString());
+            verifyNoInteractions(records, statistics, redDots, outbox);
+            return;
+        }
+        int friends = nextOut * nextIn;
+        verify(statistics).replaceCounts(eq(actor), eq(nextOut), eq((long) nextIn), eq(friends), any());
+        verify(statistics).replaceCounts(eq(target), eq(nextIn), eq((long) nextOut), eq(friends), any());
+        if (nextOut > outgoing) {
+            verify(follows).insertEdge(eq(actor), eq(target), any());
+            verify(records).insertRecord(argThat(row -> record(row, actor, target, FollowRecordType.FOLLOW)));
+            verify(redDots, times(friends == 1 ? 4 : 2)).markUnread(anyString(), any());
+            verify(outbox).enqueueBatch(eq(actor), argThat(frames -> frames.size() == 2));
+            verify(outbox).enqueueBatch(eq(target), argThat(frames -> frames.size() == 3));
+        } else {
+            String from = nextOut < outgoing ? actor : target;
+            String to = nextOut < outgoing ? target : actor;
+            verify(follows).deleteByPair(from, to);
+            verify(records).insertRecord(argThat(row -> record(row, from, to, FollowRecordType.UNFOLLOW)));
+            verifyNoInteractions(redDots, outbox);
+        }
+    }
+
+    /** 前两次锁冲突回滚，第三次成功时只登记一条流水和两组通知。 */
+    @Test
+    void onlySuccessfulAttemptNotifies() {
+        when(accounts.lockRelationAccount("11111111"))
+                .thenThrow(new PessimisticLockingFailureException("first"))
+                .thenThrow(new PessimisticLockingFailureException("second"))
+                .thenReturn(account(1L, "11111111", AccountStatus.NORMAL));
+        relations.follow("22222222", "11111111");
+        verify(transactions, times(3)).getTransaction(any());
+        verify(records).insertRecord(any());
+        verify(outbox, times(2)).enqueueBatch(anyString(), any());
     }
 }

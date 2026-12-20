@@ -1,7 +1,6 @@
 package com.voice.user.service.impl;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.voice.common.text.AppClock;
 import com.voice.user.dao.UserMomentImageMapper;
 import com.voice.user.dao.UserMomentMapper;
 import com.voice.user.dataobject.UserMomentDO;
@@ -47,10 +46,10 @@ public class MomentImageReviewServiceImpl implements MomentImageReviewService {
         if (image == null) {
             return;
         }
-        var moment = moments.lockForReview(image.getMomentId());
+        var moment = moments.lockForUpdate(image.getMomentId());
         String status = (passed ? MomentImageStatus.PASSED : MomentImageStatus.REJECTED).name();
         // 删除后仍记录单图结论，但不能恢复动态或推送结果。
-        if (images.completeByResourceId(resourceId, status, AppClock.now()) == 0
+        if (images.completeByResourceId(resourceId, status) == 0
                 || moment == null || MomentStatus.DELETED.matches(moment.getStatus())) {
             return;
         }
@@ -69,7 +68,7 @@ public class MomentImageReviewServiceImpl implements MomentImageReviewService {
                 ? MomentStatus.COMPLETED : MomentStatus.FAILED;
         // 人工改判也可改变最终状态，相同结论不重复发通知。
         if (!result.matches(moment.getStatus())
-                && moments.updateReviewStatus(moment.getId(), result.name(), AppClock.now()) == 1) {
+                && moments.updateReviewStatus(moment.getId(), result.name()) == 1) {
             outbox.enqueue(moment.getUserId(), OutboxFrameType.MOMENT_PUBLISH_RESULT,
                     PushFrames.momentPublishResult(json, moment.getId(), result));
         }

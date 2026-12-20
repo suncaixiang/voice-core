@@ -170,4 +170,26 @@ class ConfigCacheRedisTest {
             return name.startsWith(prefix) ? name.substring(prefix.length()) : name;
         }
     }
+
+    /** 100 个请求同时冷启动，同版配置只加载一次。 */
+    @Test
+    void mergesConcurrentColdReads() throws Exception {
+        var cache = context.getBean(RedisObjectCache.class);
+        var loads = new java.util.concurrent.atomic.AtomicInteger();
+        String key = "concurrent:" + UUID.randomUUID();
+        var start = new java.util.concurrent.CountDownLatch(1);
+        try (var workers = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var futures = java.util.stream.IntStream.range(0, 100).mapToObj(index -> workers.submit(() -> {
+                start.await();
+                return cache.getOrLoad(key, String.class, () -> "value-" + loads.incrementAndGet());
+            })).toList();
+            start.countDown();
+            for (var result : futures) {
+                assertEquals("value-1", result.get(15, java.util.concurrent.TimeUnit.SECONDS));
+            }
+            assertEquals(1, loads.get());
+        } finally {
+            redis.getKeys().delete(key);
+        }
+    }
 }

@@ -33,13 +33,51 @@ def run(op, user='1', room='a', session='first', login='device', start='0', size
         return json.loads(value)
     if value.startswith(('locked:', 'incorrect:', 'password-required')):
         return value
-    assert value in ('ok', 'more', 'invalid', 'closed', 'busy', 'yes', 'no', 'denied'), value
+    assert value in ('ok', 'more', 'invalid', 'closed', 'busy', 'yes', 'no', 'blacklisted', 'denied'), value
     return value
 
 try:
     for room in ('a', 'b'):
+        redis('sadd',base+room+':blacklist','ready')
         redis('mset', base+room+':owner', '3', base+room+':access', 'OPEN')
         redis('sadd', base+room+':admins', 'ready', '2')
+    redis('mset', base+'c:owner', '3', base+'c:access', 'OPEN')
+    redis('sadd', base+'c:admins', 'ready')
+    redis('sadd',base+'c:admins','9')
+    assert run('join','9','c')=='busy'
+    redis('sadd',base+'c:blacklist','ready')
+    run('join','9','c')
+    run('confirm','9','c')
+    redis('srem',base+'c:admins','9')
+    # 退房尚未执行时，缓存缺失要求回填，已拉黑不能续期或确认。
+    redis('del',base+'c:blacklist')
+    assert redis('eval',load('heartbeat'),'1',base,'9','device','90000','c') == '-1'
+    redis('sadd',base+'c:blacklist','ready','9')
+    assert redis('eval',load('heartbeat'),'1',base,'9','device','90000','c') == '0'
+    assert run('join','9','c') == 'blacklisted'
+    assert run('confirm','9','c') == 'blacklisted'
+    # 有成员但无订阅者，通知保留重试。名单版本保持原值。
+    assert redis('eval',load('info-changed'),'1',base,'test','c','{"announcement":null}') == '-1'
+    assert redis('get',base+'c:memberVersion') == '1'
+    def kick():
+        return redis('eval',load('blacklist'),'1',base,'test','c','9','direct','ADMIN','first')
+    task = kick()
+    assert task.startswith('revoke:c:')
+    assert kick() == ''
+    assert redis('get',base+'c:memberVersion') == '3'
+    assert redis('get',base+'c:version') == '4'
+    assert redis('hlen',base+'c:members') == '0'
+    assert redis('eval',load('info-changed'),'1',base,'test','c','{"seatCount":6}') == '5'
+    assert redis('zpopmin',base+'heartbeat:revoke').splitlines()[0] == task
+    # 解除后不能使用旧会话，迟到任务不能清理新会话或恢复黑名单。
+    redis('srem',base+'c:blacklist','9')
+    assert run('confirm','9','c') == 'invalid'
+    run('join','9','c','new')
+    run('confirm','9','c','new')
+    assert kick() == ''
+    assert redis('eval',load('heartbeat'),'1',base,'9','device','90000','c') == '1'
+    run('leave','9','c','new')
+    assert redis('zpopmin',base+'heartbeat:revoke').startswith('revoke:c:')
     # 密码房沿用成员快照。锁定与切房必须在一次脚本内完成。
     # 公开房申请尚未验密，转为密码房后需要补验。
     run('join','7')
@@ -162,8 +200,8 @@ try:
     assert run('join') == 'closed'
     print('room member lifecycle passed')
 finally:
-    for room in ('a','b'):
-        for suffix in ('owner','access','closed','admins','members','order','version'):
+    for room in ('a','b','c'):
+        for suffix in ('owner','access','closed','admins','members','order','version','blacklist','memberVersion'):
             redis('del',base+room+':'+suffix)
     redis('del',base+'a:password:6:lock',base+'a:password:7:lock',base+'user:6:join:device:first')
     redis('del',base+'a:password:6:fail',base+'a:password:7:fail',base+'online',base+'a:deadlines',base+'b:deadlines')

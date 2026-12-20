@@ -1,5 +1,6 @@
 package com.voice.config.service.impl;
 
+import com.voice.config.model.ConfigChange;
 import com.voice.common.error.BizException;
 import com.voice.common.error.ErrorCode;
 import com.voice.common.text.Texts;
@@ -43,8 +44,13 @@ public class UserSettingServiceImpl implements UserSettingService {
      * 完整校验四项上限和五张默认图，全部通过后再写库并清理缓存。
      */
     @Override
-    public void update(UserSettingCommand command) {
-        UserSettingDO row = get();
+    @org.springframework.transaction.annotation.Transactional(transactionManager = "userTransactionManager")
+    public ConfigChange<UserSettingCommand> update(UserSettingCommand command) {
+        UserSettingDO current = settings.lockSingleton();
+        if (current == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "用户设置不存在");
+        }
+        UserSettingDO row = new UserSettingDO();
         row.setId(SETTING_ID);
         row.setDeviceRegisterLimit(requireLimit(command.getDeviceRegisterLimit(), "同一设备注册上限至少为 1"));
         row.setIpRegisterLimit(requireLimit(command.getIpRegisterLimit(), "同一 IP 注册上限至少为 1"));
@@ -60,6 +66,7 @@ public class UserSettingServiceImpl implements UserSettingService {
             throw new BizException(ErrorCode.NOT_FOUND, "用户设置不存在");
         }
         cache.clear();
+        return new ConfigChange<>(current.clone(UserSettingCommand.class), row.clone(UserSettingCommand.class));
     }
 
     /**

@@ -4,7 +4,9 @@ import com.voice.user.service.BizOutboxPublisher;
 import jakarta.annotation.Resource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
+import java.time.Duration;
 
 /**
  * 仅由 WebSocket 入口显式导入，避免 App 扫描共享 Core 时重复启动出站任务。
@@ -22,7 +24,20 @@ public class BizOutboxRetryScheduler {
     /**
      * 每轮结束后等待 15 秒。多个 WebSocket 实例按领取编号竞争到期任务。
      */
-    @Scheduled(fixedDelayString = "PT15S")
+    @Resource
+    private FixedDelayJobs jobs;
+    /** 长批次工作使用单独执行器，不能拖住其他扫描。 */
+    @Resource(name = "outboxRetryWorker")
+    private org.springframework.core.task.TaskExecutor worker;
+
+
+    /** 服务就绪后注册一次。 */
+    @EventListener(ApplicationReadyEvent.class)
+    public void start() {
+        jobs.repeat("outbox", Duration.ofSeconds(15), worker, this::flush);
+    }
+
+    /** 处理一轮到期任务。 */
     public void flush() {
         try {
             int sent = publisher.flushPending();

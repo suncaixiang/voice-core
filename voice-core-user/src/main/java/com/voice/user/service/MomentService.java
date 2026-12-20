@@ -59,7 +59,7 @@ public interface MomentService {
      * @param viewerUserId 当前用户。匿名为空
      * @return 动态
      */
-    MomentView get(long id, String viewerUserId);
+    MomentView get(long id, String viewerUserId, String viewerStatus);
 
     /**
      * 作者软删自己的动态。

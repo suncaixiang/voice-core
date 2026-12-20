@@ -23,6 +23,8 @@ public class RoomView extends AbstractObject {
     private String roomName;
     /** 封面对象键。客户端未通过时使用默认封面，未配置时为空。 */
     private String coverKey;
+    /** 详情返回的封面键，隐藏无权访问的原图。 */
+    private String detailCoverKey;
     /** 背景图对象键。空表示客户端用默认图。 */
     private String backgroundKey;
     /** 客户端房间卡片的已确认在房人数。 */
@@ -31,6 +33,8 @@ public class RoomView extends AbstractObject {
     private List<String> onlineAvatarKeys = List.of();
     /** 简介。 */
     private String introduction;
+    /** 房间公告，可空，最多三百字符。 */
+    private String announcement;
     /** 国家 ISO alpha2。 */
     private String countryCode;
     /** 房间所属国家的国旗对象键。国家停用或缺图时为空。 */

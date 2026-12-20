@@ -66,7 +66,6 @@ public class MediaChangeServiceImpl implements MediaChangeService {
         row.setPreviousKey(previousKey);
         row.setStatus(MediaChangeStatus.REVIEWING.name());
         row.setCreated(AppClock.now());
-        row.setModified(AppClock.now());
         changes.insert(row);
         return row;
     }
@@ -79,8 +78,7 @@ public class MediaChangeServiceImpl implements MediaChangeService {
         // 同一场景可能有多条未完成申请，都要取消，否则旧图还会盖住新图。
         for (MediaChangeRequestDO open : changes.listReviewing(userId, scene.name())) {
             open.setStatus(MediaChangeStatus.CANCELLED.name());
-            open.setModified(AppClock.now());
-            changes.updateById(open);
+            changes.finish(open);
             resources.markUploaded(open.getResourceId());
         }
     }
@@ -100,8 +98,7 @@ public class MediaChangeServiceImpl implements MediaChangeService {
         publish(account, row, decision.passed());
         if (decision.human()) {
             row.setStatus(decision.passed() ? MediaChangeStatus.PASSED.name() : MediaChangeStatus.REJECTED.name());
-            row.setModified(AppClock.now());
-            changes.updateById(row);
+            changes.finish(row);
         }
     }
 

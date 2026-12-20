@@ -1,5 +1,6 @@
 package com.voice.room.service.impl;
 
+import com.voice.room.enums.RoomOperationType;
 import com.voice.room.dao.RoomInfoMapper;
 import com.voice.room.model.RoomBackgroundView;
 import com.voice.common.bean.ObjectUtils;
@@ -32,6 +33,12 @@ import java.util.List;
  */
 @org.springframework.stereotype.Service
 public class RoomBackgroundServiceImpl implements RoomBackgroundService {
+    /** 只推送真正发生变动的公开字段。 */
+    @jakarta.annotation.Resource
+    private RoomEventPublisher publisher;
+    /** 与本次写入同事务保存变更记录 */
+    @jakarta.annotation.Resource
+    private RoomOperationLogService history;
     /** 房间资料与当前背景。 */
     @Resource
     private RoomInfoMapper rooms;
@@ -165,5 +172,9 @@ public class RoomBackgroundServiceImpl implements RoomBackgroundService {
         if (rooms.setBackground(room.getRoomNo(), key, AppClock.now()) == 0) {
             throw new BizException(ErrorCode.NOT_FOUND, "房间不存在");
         }
+        history.record(room, operator.userId(), RoomOperationType.UPDATE_BACKGROUND,
+                java.util.Collections.singletonMap("backgroundKey", room.getBackgroundKey()),
+                java.util.Map.of("backgroundKey", key));
+        publisher.changed(room.getRoomNo(), "backgroundKey", "backgroundUrl");
     }
 }

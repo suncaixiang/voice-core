@@ -42,4 +42,17 @@ final class MediaReviewPolicy {
         }
         return Optional.of(new MediaReviewDecision(row.getId(), row.getResourceId(), passed, false));
     }
+
+    /**
+     * 截断后写入有长度限制的列。空白记成空。
+     */
+    static String cut(String value, int limit) {
+        // 空白不写进有长度限制的列，避免空串和 null 两种空值。
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        String text = value.strip();
+        // 列有长度上限，超长截断，不能让一条过长说明写失败整条审核。
+        return text.length() <= limit ? text : text.substring(0, limit);
+    }
 }

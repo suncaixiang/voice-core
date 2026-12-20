@@ -41,6 +41,10 @@ public interface MediaChangeRequestMapper extends BaseMapper<MediaChangeRequestD
             + "AND status = '" + MediaChangeStatus.REVIEWING_CODE + "' FOR UPDATE")
     List<MediaChangeRequestDO> listReviewing(@Param("userId") String userId, @Param("scene") String scene);
 
+    /** 账号及申请已锁定，只变更申请状态，避免把旧记录的时间与其他列写回。 */
+    @org.apache.ibatis.annotations.Update("UPDATE media_change_request SET status=#{status} WHERE id=#{id} AND status='REVIEWING'")
+    int finish(MediaChangeRequestDO row);
+
     /** 根据不可变的审核单绑定定位账号，后续统一按账号、申请、资源的顺序加锁。 */
     @Select("SELECT user_id FROM media_change_request WHERE review_id = #{reviewId}")
     String findUserId(@Param("reviewId") long reviewId);

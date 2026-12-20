@@ -1,5 +1,6 @@
 package com.voice.room.service;
 
+import com.voice.config.model.ConfigChange;
 import com.voice.room.model.RoomSetting;
 
 /**
@@ -15,5 +16,5 @@ public interface RoomSettingService {
     RoomSetting cached();
 
     /** 校验配置和封面归属，保存后使所有实例的缓存失效。 */
-    void update(RoomSetting setting);
+    ConfigChange<RoomSetting> update(RoomSetting setting);
 }

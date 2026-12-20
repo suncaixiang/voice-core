@@ -40,7 +40,7 @@ public interface UserImAccountMapper extends BaseMapper<UserImAccountDO> {
     /**
      * 远端注册成功后写 uuid。只改还没成功的行，避免并发互相覆盖。
      */
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    @Transactional(transactionManager = "userTransactionManager", propagation = Propagation.REQUIRES_NEW)
     @Update("""
             UPDATE user_im_account
             SET register_status = 'REGISTERED',
@@ -54,7 +54,7 @@ public interface UserImAccountMapper extends BaseMapper<UserImAccountDO> {
     /**
      * 最近一次注册失败。已成功的行不动。
      */
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    @Transactional(transactionManager = "userTransactionManager", propagation = Propagation.REQUIRES_NEW)
     @Update("""
             UPDATE user_im_account
             SET register_status = 'FAILED'

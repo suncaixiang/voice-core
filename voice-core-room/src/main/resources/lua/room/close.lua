@@ -17,12 +17,14 @@ if call('SETNX',p..'closed','1')==1 then
         -- 进程中断时心跳任务仍负责回收用户索引，临时名单不能永久残留。
         call('EXPIRE',pending,86400)
     end
-    -- UNLINK 先移除排序、截止时间、管理员、房主和准入方式的键，大集合的内存可异步释放。
-    call('UNLINK',p..'order',p..'deadlines',p..'admins',p..'owner',p..'access')
+    -- UNLINK 先移除排序、截止时间、管理员、房主、准入方式和黑名单的键，大集合的内存可异步释放。
+    call('UNLINK',p..'order',p..'deadlines',p..'admins',p..'owner',p..'access',p..'blacklist')
     call('ZREM',onlineRooms,room)
     -- 只发送一次整房解散事件，清理每个成员时不再发送单独的退出事件。
     emit(room,'','ROOM_DISSOLVED')
 end
+-- 提交线程只关闭准入并广播，后续领取任务的工作线程再回收成员。
+if tonumber(limit)==0 then return 'more' end
 -- 每批只处理有限个用户，已经切房的用户保留新会话。
 -- 空房和重复关闭时没有待处理名单，Redis 6.2 可能返回空值。
 -- HRANDFIELD 用正数指定数量，随机取出至多 limit 个不重复的用户号，无需维护分页位置。

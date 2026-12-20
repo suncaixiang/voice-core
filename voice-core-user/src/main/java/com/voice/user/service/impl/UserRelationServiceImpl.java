@@ -1,30 +1,23 @@
 package com.voice.user.service.impl;
 
-import com.voice.user.model.RelationLimits;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.voice.common.api.CursorPages;
 import com.voice.common.error.BizException;
 import com.voice.common.error.ErrorCode;
 import com.voice.common.text.AppClock;
 import com.voice.common.text.CursorCodec;
-import com.voice.user.dataobject.UserAccountDO;
 import com.voice.user.dao.UserAccountMapper;
+import com.voice.user.dao.UserFollowMapper;
+import com.voice.user.dataobject.UserAccountDO;
+import com.voice.user.dataobject.UserFollowDO;
 import com.voice.user.enums.AccountStatus;
 import com.voice.user.enums.RedDotType;
-import com.voice.user.model.RedDotSnapshot;
-import com.voice.user.service.BizOutboxPublisher;
-import com.voice.user.service.RedDotService;
-import com.voice.user.dao.UserFollowMapper;
-import com.voice.user.dao.UserFollowRecordMapper;
-import com.voice.user.dataobject.UserFollowDO;
-import com.voice.user.dataobject.UserFollowRecordDO;
-import com.voice.user.enums.FollowRecordType;
 import com.voice.user.enums.UserRelationStatus;
+import com.voice.user.model.RedDotSnapshot;
 import com.voice.user.model.RelationListQuery;
 import com.voice.user.model.RelationListResult;
 import com.voice.user.model.RelationMember;
 import com.voice.user.model.UserStatisticsView;
-import com.voice.user.service.UserRelationLimitService;
+import com.voice.user.service.RedDotService;
 import com.voice.user.service.UserRelationService;
 import jakarta.annotation.Resource;
 import org.springframework.dao.PessimisticLockingFailureException;
@@ -33,10 +26,10 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 /**
  * 关注、取关、移除粉丝、名单和统计校准。关注和取关在同一事务写边、流水和数量，关注再写红点和出站帧。
@@ -45,33 +38,27 @@ import java.util.Map;
  */
 @Service
 public class UserRelationServiceImpl implements UserRelationService {
+    /** 双方校验后按明确的关注方向写入。 */
+    @Resource
+    private RelationWriter writer;
     /** 包含首次执行在内，数据库锁冲突最多尝试三次。 */
     private static final int MAX_LOCK_ATTEMPTS = 3;
 
     /** 关注边。 */
     @Resource
     private UserFollowMapper follows;
-    /** 关注、取关流水。 */
-    @Resource
-    private UserFollowRecordMapper records;
+
     /** 关注数、粉丝数、好友数。 */
     @Resource
     private RelationStatsSupport stats;
     /** 账号。 */
     @Resource
     private UserAccountMapper accounts;
-    /** 关注和好友上限。 */
-    @Resource
-    private UserRelationLimitService limits;
+
     /** 三类红点。关注时写入，名单接口读取。 */
     @Resource
     private RedDotService redDots;
-    /** 出站帧。和新关注同一事务写入。 */
-    @Resource
-    private BizOutboxPublisher outbox;
-    /** 出站帧 JSON。 */
-    @Resource
-    private ObjectMapper json;
+
     /** 名单组装。 */
     @Resource
     private RelationListSupport lists;
@@ -86,13 +73,27 @@ public class UserRelationServiceImpl implements UserRelationService {
             throw new BizException(ErrorCode.CANNOT_FOLLOW_SELF);
         }
         // 发起者是关注人，边是 from -> to。
-        inRelationTransaction(() -> changeRelation(fromUserId, targetUserId, FollowRecordType.FOLLOW, true));
+        inRelationTransaction(() -> {
+            var actor = requireFollower(accountByUserId(fromUserId));
+            var target = requireFollowTarget(accountByUserId(targetUserId));
+            // 账号状态可能在等待锁期间变化，按发起人和目标各自的错误码复核。
+            var pair = lockPair(actor.getUserId(), target.getUserId());
+            writer.follow(requireFollower(pair.actor()), requireFollowTarget(pair.target()));
+        });
     }
 
     @Override
     public void unfollow(String fromUserId, String targetUserId) {
         // 发起者是关注人。没有边也成功，不在这里先查。
-        inRelationTransaction(() -> changeRelation(fromUserId, targetUserId, FollowRecordType.UNFOLLOW, true));
+        inRelationTransaction(() -> {
+            String actor = requirePresent(accountByUserId(fromUserId)).getUserId();
+            String target = requireAccount(accountByUserId(targetUserId)).getUserId();
+            if (actor.equals(target)) {
+                return;
+            }
+            var pair = lockPair(actor, target);
+            writer.remove(requirePresent(pair.actor()).getUserId(), requireAccount(pair.target()).getUserId());
+        });
     }
 
     /**
@@ -106,81 +107,13 @@ public class UserRelationServiceImpl implements UserRelationService {
         }
         // 入参是被关注人、粉丝。changeRelation 的 from 必须是关注人，所以对调。
         // actorIsFollower=false：发起者是被关注人，粉丝已注销仍可删边。
-        inRelationTransaction(() -> changeRelation(targetUserId, fromUserId, FollowRecordType.UNFOLLOW, false));
-    }
-
-    /**
-     * 校验账号并按主键顺序锁定双方。锁定后重新检查账号状态。
-     *
-     * @param fromUserId      关注人 8 位用户号
-     * @param targetUserId    被关注人 8 位用户号
-     * @param recordType      关注或取关
-     * @param actorIsFollower true 时发起者是关注人，移除粉丝时为 false
-     */
-    private void changeRelation(String fromUserId, String targetUserId, FollowRecordType recordType,
-                                boolean actorIsFollower) {
-        // 取关时发起者必须仍在；对方可以已注销。移除粉丝时发起者是被关注人。
-        String fromId = requireChangeAccount(accountByUserId(fromUserId), recordType, actorIsFollower).getUserId();
-        String toId = requireChangeAccount(accountByUserId(targetUserId), recordType, !actorIsFollower).getUserId();
-        if (fromId.equals(toId)) {
-            if (recordType == FollowRecordType.FOLLOW) {
-                throw new BizException(ErrorCode.CANNOT_FOLLOW_SELF);
-            }
-            // 取关自己没有边，直接成功。
-            return;
-        }
-
-        // 所有关系写操作按同一顺序锁账号。加锁后重新检查状态，再读取关系和统计。
-        boolean fromFirst = fromId.compareTo(toId) < 0;
-        UserAccountDO first = accounts.lockRelationAccount(fromFirst ? fromId : toId);
-        UserAccountDO second = accounts.lockRelationAccount(fromFirst ? toId : fromId);
-        UserAccountDO from = fromFirst ? first : second;
-        UserAccountDO target = fromFirst ? second : first;
-        // 持锁后再验一次，防止等待锁期间账号状态变了。
-        requireChangeAccount(from, recordType, actorIsFollower);
-        requireChangeAccount(target, recordType, !actorIsFollower);
-        applyChange(from, target, recordType);
-    }
-
-    /**
-     * 锁内判定关系是否变化，并同步写入本次变化的计数、流水和通知。
-     */
-    private void applyChange(UserAccountDO from, UserAccountDO target, FollowRecordType recordType) {
-        String fromId = from.getUserId();
-        String toId = target.getUserId();
-        boolean following = recordType == FollowRecordType.FOLLOW;
-        boolean hasEdge = follows.countPair(fromId, toId) > 0;
-        // 已关注再关注、没边再取关，都不改数量、不写流水。
-        if (hasEdge == following) {
-            return;
-        }
-        // 对方也关注自己才动好友数。
-        boolean reverseEdge = follows.countPair(toId, fromId) > 0;
-        int sign = recordType.delta();
-        int friendDelta = reverseEdge ? sign : 0;
-        // 关注人改关注数，被关注人改粉丝数。
-        UserStatisticsView fromCounts = stats.countsForChange(fromId, sign, 0L, friendDelta);
-        // 取关无需加载上限，互关双方共享同一份配置。
-        RelationLimits snapshot = following ? limits.current() : null;
-        if (following) {
-            snapshot.assertFollowing(fromCounts.getFollowingCount());
-        }
-        UserStatisticsView toCounts = stats.countsForChange(toId, 0, sign, friendDelta);
-        // 这次会变成好友时，双方好友上限都要过。取关、移除粉丝不卡上限。
-        if (following && reverseEdge) {
-            snapshot.assertFriend(fromCounts.getFriendCount());
-            snapshot.assertTargetFriend(toCounts.getFriendCount());
-        }
-
-        LocalDateTime now = AppClock.now();
-        writeEdge(fromId, toId, following, now);
-        insertRecord(fromId, toId, recordType, now);
-        stats.saveCounts(fromId, fromCounts, sign, 0L, friendDelta, now);
-        stats.saveCounts(toId, toCounts, 0, sign, friendDelta, now);
-        // 只有新关注写红点和出站帧。取关、移除粉丝不通知对方。
-        if (following) {
-            FollowFrames.notifyFollow(redDots, outbox, json, from, target, reverseEdge);
-        }
+        inRelationTransaction(() -> {
+            // 保持先检查原粉丝的顺序。允许清理已注销的粉丝，操作者必须仍存在。
+            String fan = requireAccount(accountByUserId(targetUserId)).getUserId();
+            String actor = requirePresent(accountByUserId(fromUserId)).getUserId();
+            var pair = lockPair(actor, fan);
+            writer.remove(requireAccount(pair.target()).getUserId(), requirePresent(pair.actor()).getUserId());
+        });
     }
 
     /**
@@ -217,7 +150,12 @@ public class UserRelationServiceImpl implements UserRelationService {
      */
     @Override
     public RelationListResult listFollowing(RelationListQuery query) {
-        return list(query, RedDotType.FOLLOWING, true);
+        RedDotSnapshot snapshot = redDots.get(query.getUserId(), RedDotType.FOLLOWING);
+        CursorCodec.Cursor cursor = CursorPages.decode(query.getCursor());
+        int size = CursorPages.size(query.getSize());
+        List<UserFollowDO> rows = follows.listFollowing(query.getUserId(), CursorPages.time(cursor),
+                CursorPages.id(cursor), CursorPages.fetchSize(size));
+        return paged(query.getUserId(), rows, size, snapshot, UserFollowDO::getFollowingId);
     }
 
     /**
@@ -228,7 +166,12 @@ public class UserRelationServiceImpl implements UserRelationService {
      */
     @Override
     public RelationListResult listFollower(RelationListQuery query) {
-        return list(query, RedDotType.FOLLOWER, false);
+        RedDotSnapshot snapshot = redDots.get(query.getUserId(), RedDotType.FOLLOWER);
+        CursorCodec.Cursor cursor = CursorPages.decode(query.getCursor());
+        int size = CursorPages.size(query.getSize());
+        List<UserFollowDO> rows = follows.listFollower(query.getUserId(), CursorPages.time(cursor),
+                CursorPages.id(cursor), CursorPages.fetchSize(size));
+        return paged(query.getUserId(), rows, size, snapshot, UserFollowDO::getFollowerId);
     }
 
     /**
@@ -242,10 +185,9 @@ public class UserRelationServiceImpl implements UserRelationService {
         RedDotSnapshot snapshot = redDots.get(query.getUserId(), RedDotType.FRIEND);
         CursorCodec.Cursor cursor = CursorPages.decode(query.getCursor());
         int size = CursorPages.size(query.getSize());
-        // 多取一条只用来判断有没有下一页，不进本页名单。
         List<UserFollowDO> rows = follows.listFriend(query.getUserId(), CursorPages.time(cursor),
                 CursorPages.id(cursor), CursorPages.fetchSize(size));
-        return paged(query.getUserId(), rows, size, snapshot, true);
+        return paged(query.getUserId(), rows, size, snapshot, UserFollowDO::getFollowingId);
     }
 
     /**
@@ -308,71 +250,22 @@ public class UserRelationServiceImpl implements UserRelationService {
     }
 
     /**
-     * 按关注或粉丝边分页，并带上该类红点。多取一条只用来判断有没有下一页。
-     *
-     * @param query     本人 8 位用户号、游标和条数
-     * @param type      关注或粉丝红点
-     * @param following true 查我关注的人，false 查关注我的人
-     * @return 本页和红点
-     */
-    private RelationListResult list(RelationListQuery query, RedDotType type, boolean following) {
-        RedDotSnapshot snapshot = redDots.get(query.getUserId(), type);
-        CursorCodec.Cursor cursor = CursorPages.decode(query.getCursor());
-        int size = CursorPages.size(query.getSize());
-        // following 为 true 查我关注的人，false 查关注我的人。多取一条拼下一页游标。
-        List<UserFollowDO> rows = following
-                ? follows.listFollowing(query.getUserId(), CursorPages.time(cursor), CursorPages.id(cursor),
-                        CursorPages.fetchSize(size))
-                : follows.listFollower(query.getUserId(), CursorPages.time(cursor), CursorPages.id(cursor),
-                        CursorPages.fetchSize(size));
-        return paged(query.getUserId(), rows, size, snapshot, following);
-    }
-
-    /**
      * 只组装本页名单。多取的那一条只用来拼下一页游标，不进 items。
      *
      * @param userId       本人 8 位用户号
      * @param rows            多取一条后的边
      * @param size            本页条数
      * @param snapshot        该类红点
-     * @param peerIsFollowing true 时对方是我关注的人
+     * @param peerIdOf 从本页关系中提取对方用户号
      * @return 本页和红点
      */
     private RelationListResult paged(String userId, List<UserFollowDO> rows, int size,
-                                     RedDotSnapshot snapshot, boolean peerIsFollowing) {
+                                     RedDotSnapshot snapshot, Function<UserFollowDO, String> peerIdOf) {
         // pageRows 丢掉多取的那一条，只组装本页。下一页游标仍用完整 rows 判断。
         List<UserFollowDO> pageRows = CursorPages.pageRows(rows, size);
-        List<RelationMember> members = lists.members(userId, pageRows, peerIsFollowing);
+        List<RelationMember> members = lists.members(userId, pageRows, peerIdOf);
         return RelationListResult.of(CursorPages.page(rows.size(), size, pageRows, UserFollowDO::getCreated,
                 UserFollowDO::getId, members), snapshot);
-    }
-
-    /**
-     * 持有双方账号锁时，实际写入或删除一条方向边。
-     */
-    private void writeEdge(String fromId, String toId, boolean following, LocalDateTime now) {
-        // 锁内已判定边会变化，写入必须正好一行。
-        int changed = following ? follows.insertEdge(fromId, toId, now) : follows.deleteByPair(fromId, toId);
-        if (changed != 1) {
-            throw new IllegalStateException("Expected one follow edge to change");
-        }
-    }
-
-    /**
-     * 写入关注或取关流水。只记动作。和边、数量同一事务。
-     *
-     * @param followerId  关注人主键
-     * @param followingId 被关注人主键
-     * @param recordType  关注或取关
-     * @param created     本次变更时间
-     */
-    private void insertRecord(String followerId, String followingId, FollowRecordType recordType, LocalDateTime created) {
-        UserFollowRecordDO row = new UserFollowRecordDO();
-        row.setFollowerId(followerId);
-        row.setFollowingId(followingId);
-        row.setRecordType(recordType.name());
-        row.setCreated(created);
-        records.insertRecord(row);
     }
 
     /**
@@ -465,40 +358,43 @@ public class UserRelationServiceImpl implements UserRelationService {
     }
 
     /**
-     * 按动作和参与方校验账号状态。
+     * 按业务身份返回锁内账号，不把锁的物理顺序传到写入逻辑。
+     *
+     * @author scx
      */
-    private static UserAccountDO requireChangeAccount(UserAccountDO account, FollowRecordType recordType,
-                                                      boolean self) {
-        if (recordType == FollowRecordType.FOLLOW) {
-            return requireNormalForFollow(account, self);
-        }
-        // 取关、移除粉丝：发起者未注销即可；对方允许已注销，用来清边。
-        return self ? requirePresent(account) : requireAccount(account);
+    private record LockedPair(
+            /** 当前操作者。 */ UserAccountDO actor,
+            /** 请求目标。 */ UserAccountDO target) {
     }
 
-    /**
-     * 关注双方都必须是正常账号。注销当不存在。
-     * 自己封禁 40301、资料未完成 40310；对方封禁或资料未完成 40306。
-     *
-     * @param account 查到的账号
-     * @param self    是否发起者
-     * @return 正常账号
-     */
-    private static UserAccountDO requireNormalForFollow(UserAccountDO account, boolean self) {
-        requirePresent(account);
-        // 正常账号直接过。注销已在上面按不存在拒绝。
-        if (AccountStatus.NORMAL.matches(account.getStatus())) {
-            return account;
+    /** 双向操作都按用户号升序锁定，避免相反方向交叉等待。 */
+    private LockedPair lockPair(String actor, String target) {
+        if (actor.equals(target)) {
+            throw new BizException(ErrorCode.CANNOT_FOLLOW_SELF);
         }
-        // 对方封禁或资料未完成都按不可关注，不把对方状态暴露给发起者。
-        if (!self) {
+        if (actor.compareTo(target) < 0) {
+            return new LockedPair(accounts.lockRelationAccount(actor), accounts.lockRelationAccount(target));
+        }
+        var lockedTarget = accounts.lockRelationAccount(target);
+        return new LockedPair(accounts.lockRelationAccount(actor), lockedTarget);
+    }
+
+    /** 发起人可以知道本人封禁或资料不全的具体原因。 */
+    private static UserAccountDO requireFollower(UserAccountDO account) {
+        requirePresent(account);
+        if (!AccountStatus.NORMAL.matches(account.getStatus())) {
+            throw new BizException(AccountStatus.BANNED.matches(account.getStatus())
+                    ? ErrorCode.BANNED : ErrorCode.PROFILE_INCOMPLETE);
+        }
+        return account;
+    }
+
+    /** 不向操作人披露其他账号不可关注的具体原因。 */
+    private static UserAccountDO requireFollowTarget(UserAccountDO account) {
+        requirePresent(account);
+        if (!AccountStatus.NORMAL.matches(account.getStatus())) {
             throw new BizException(ErrorCode.TARGET_USER_UNAVAILABLE);
         }
-        // 发起者封禁和资料未完成要分开，客户端提示不同。
-        if (AccountStatus.BANNED.matches(account.getStatus())) {
-            throw new BizException(ErrorCode.BANNED);
-        }
-        // 剩下的发起者状态只有资料未完成。
-        throw new BizException(ErrorCode.PROFILE_INCOMPLETE);
+        return account;
     }
 }

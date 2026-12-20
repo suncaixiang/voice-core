@@ -19,6 +19,13 @@ import java.util.List;
  */
 @Mapper
 public interface CountryMapper {
+    /** 普通读取与写入前的锁定读取共用完整字段。 */
+    String DETAIL = """
+            SELECT id, name, alpha2, alpha3, numeric_code, dial_code, flag_key, enabled, sort, created, modified
+            FROM country
+            WHERE id = #{id}
+            """;
+
     /**
      * 按条件分页。排序只看 sort，相同序号再按主键。总数和翻页由 MyBatis-Plus 分页插件处理。
      *
@@ -42,12 +49,12 @@ public interface CountryMapper {
      * @param id 主键
      * @return 国家，不存在时为空
      */
-    @Select("""
-            SELECT id, name, alpha2, alpha3, numeric_code, dial_code, flag_key, enabled, sort, created, modified
-            FROM country
-            WHERE id = #{id}
-            """)
+    @Select(DETAIL)
     CountryDO getById(long id);
+
+    /** 按配置主键取得最新值，锁保持到修改与审计快照生成结束。 */
+    @Select(DETAIL + " FOR UPDATE")
+    CountryDO lockById(long id);
 
     /**
      * 读出全部启用的国家，按排序从小到大。

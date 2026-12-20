@@ -22,7 +22,7 @@ public interface ImAccountService {
     /**
      * 扫一批 PENDING/FAILED 再注册。REST 不在事务里。
      *
-     * @return 本批成功数
+     * @return 本轮成功投递到注册队列的数量
      */
     int flushPending();
 

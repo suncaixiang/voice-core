@@ -1,6 +1,7 @@
 package com.voice.user.service;
 
-import com.voice.user.bo.ProfileResultBO;
+import com.voice.user.model.LoginAccount;
+import com.voice.user.enums.ProfileOutcome;
 import com.voice.user.dataobject.UserAccountDO;
 import com.voice.user.dataobject.UserIdentityDO;
 import com.voice.user.model.command.CompleteProfileCommand;
@@ -88,27 +89,17 @@ public interface AccountService {
     /**
      * 保存完善资料。未满 18 岁保持资料未完成，不占名额。名额已满时资料仍然保存，由接口再返回错误。
      *
-     * @param account 当前普通用户
+     * @param userId 当前普通用户号
      * @param command 要写入的资料
-     * @return 保存后的账号和结果
+     * @return 完善结果
      */
-    ProfileResultBO complete(UserAccountDO account, CompleteProfileCommand command);
+    ProfileOutcome complete(String userId, CompleteProfileCommand command);
 
-    /**
-     * 更新资料。任何账号都可以调用。校验和完善资料相同，不修改账号状态。
-     *
-     * @param account 当前账号
-     * @param command 要写入的资料
-     * @return 保存后的账号
-     */
-    UserAccountDO updateProfile(UserAccountDO account, CompleteProfileCommand command);
+    /** 更新指定资料列，仅在国家实际改变时返回需要同步到房间的国家代码。 */
+    String updateProfile(String userId, CompleteProfileCommand command);
 
-    /**
-     * 用户注销。状态改为已注销，并删除第三方绑定，同一平台号可以再注册。8 位用户 ID 不回收。
-     *
-     * @param account 当前账号
-     */
-    void cancel(UserAccountDO account);
+    /** 注销账号并删除第三方绑定，同一平台号可以再注册。 */
+    void cancel(String userId);
 
     /**
      * 删除一条已经失效的绑定，避免挡住同一平台号重新注册。
@@ -116,4 +107,10 @@ public interface AccountService {
      * @param identityId 绑定主键
      */
     void removeIdentity(long identityId);
+
+    /** 本次认证通过后需要的身份及个人资料。 */
+    LoginAccount loginAccount(String userId);
+
+    /** 长连接握手校验实时状态，账号不存在时为空。 */
+    String loginStatus(String userId);
 }

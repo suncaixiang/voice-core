@@ -93,7 +93,7 @@ class LoginServiceImplTest {
     void cancelRemovesImUser() {
         UserAccountDO account = account();
         logins.cancel(account);
-        verify(accounts).cancel(account);
+        verify(accounts).cancel(account.getUserId());
         verify(imAccounts).removeQuietly("37261948");
     }
 

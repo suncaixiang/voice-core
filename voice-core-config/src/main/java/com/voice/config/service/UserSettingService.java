@@ -1,5 +1,6 @@
 package com.voice.config.service;
 
+import com.voice.config.model.ConfigChange;
 import com.voice.config.dataobject.UserSettingDO;
 import com.voice.config.model.command.UserSettingCommand;
 import com.voice.infrastructure.media.ImageScene;
@@ -22,7 +23,7 @@ public interface UserSettingService {
      *
      * @param command 四项上限和五个默认图对象键，全部必填
      */
-    void update(UserSettingCommand command);
+    ConfigChange<UserSettingCommand> update(UserSettingCommand command);
 
     /**
      * 读取 APP 使用的整份设置。先读缓存，没有缓存时再装入。

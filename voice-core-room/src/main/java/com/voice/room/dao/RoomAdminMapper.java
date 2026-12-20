@@ -15,6 +15,10 @@ import java.util.List;
  */
 @Mapper
 public interface RoomAdminMapper {
+    /** 公开详情只判断查看者是否有编辑封面的权限，无需锁定管理员记录。 */
+    @Select("SELECT EXISTS(SELECT 1 FROM room_admin WHERE room_no=#{roomNo} AND user_id=#{userId})")
+    boolean canEdit(@Param("roomNo") String roomNo, @Param("userId") String userId);
+
     /** 按唯一键做当前读，权限复核只锁定操作人的管理员记录。 */
     @Select("SELECT EXISTS(SELECT 1 FROM room_admin WHERE room_no=#{roomNo} AND user_id=#{userId} FOR UPDATE)")
     boolean isAdmin(@Param("roomNo") String roomNo, @Param("userId") String userId);

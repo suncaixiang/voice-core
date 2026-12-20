@@ -25,7 +25,10 @@ import java.util.List;
  */
 @Service
 public class MediaReviewServiceImpl implements MediaReviewService {
-    /** 负责从事务提交到结果写回的审核流程。 */
+    /** 用户库事务内执行人工审核。 */
+    @Resource
+    private HumanReviewBatch human;
+    /** 提交后投递和定时补偿共用的机审队列。 */
     @Resource
     private MediaReviewCoordinator coordinator;
     /** 审核记录。 */
@@ -48,7 +51,6 @@ public class MediaReviewServiceImpl implements MediaReviewService {
         row.setMachineStatus(MachineReviewStatus.PENDING.name());
         row.setHumanStatus(HumanReviewStatus.PENDING.name());
         row.setCreated(AppClock.now());
-        row.setModified(AppClock.now());
         reviews.insert(row);
         return row.getId();
     }
@@ -87,6 +89,6 @@ public class MediaReviewServiceImpl implements MediaReviewService {
     @org.springframework.transaction.annotation.Transactional(transactionManager = "userTransactionManager")
     public void decide(List<Long> ids, boolean passed, long reviewerId, String message) {
         // 保留批次事务边界，任一记录不可审时整批回滚。
-        coordinator.decide(ids, passed, reviewerId, message);
+        human.decide(ids, passed, reviewerId, message);
     }
 }

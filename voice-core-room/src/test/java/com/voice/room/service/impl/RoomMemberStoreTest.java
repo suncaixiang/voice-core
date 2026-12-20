@@ -1,5 +1,13 @@
 package com.voice.room.service.impl;
 
+import org.springframework.context.ApplicationEventPublisher;
+import com.voice.room.model.RoomRevocationReady;
+import org.springframework.transaction.support.TransactionCallback;
+import org.springframework.transaction.support.TransactionTemplate;
+import com.voice.room.dataobject.RoomEventTaskDO;
+import com.voice.room.dao.RoomInfoMapper;
+import com.voice.room.dao.RoomEventTaskMapper;
+import com.voice.room.dao.RoomBlacklistMapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.voice.common.error.BizException;
 import com.voice.common.error.ErrorCode;
@@ -44,10 +52,10 @@ class RoomMemberStoreTest {
         var wrong = storeReturning("incorrect:2");
         var locked = storeReturning("locked:3599");
         var error = assertThrows(com.voice.room.error.RoomPasswordException.class,
-                () -> wrong.join("0123456", user, "sid", "123", null));
+                () -> wrong.sessionStore.join("0123456", user, "sid", "123", null));
         assertEquals(2, error.hint().get("remainingAttempts"));
         var lock = assertThrows(com.voice.room.error.RoomPasswordException.class,
-                () -> locked.join("0123456", user, "sid", "123", null));
+                () -> locked.sessionStore.join("0123456", user, "sid", "123", null));
         assertEquals(3599, lock.hint().get("retryAfterSeconds"));
     }
 
@@ -57,34 +65,35 @@ class RoomMemberStoreTest {
     void redissonSharesRoomStateWithLua() {
         var redis = localRedis();
         try {
-            RoomMemberStore store = store(redis);
+            Fixture store = store(redis);
             var row = new RoomInfoDO();
             row.setOwnerUserId("12345678");
             row.setRoomNo("0123456");
             row.setAccessType("OPEN");
-            store.cacheOwner(row.getRoomNo(), row.getOwnerUserId());
-            store.cacheAccess(row.getRoomNo(), row.getAccessType());
-            store.cacheAdmins(row.getRoomNo(), List.of("87654321"));
+            store.roleCache.cacheOwner(row.getRoomNo(), row.getOwnerUserId());
+            store.accessCache.cacheAccess(row.getRoomNo(), row.getAccessType());
+            store.roleCache.cacheAdmins(row.getRoomNo(), List.of("87654321"));
             var user = new RoomSessionCommand(
                     "0123456", "87654321", "login", "sid", "REGULAR", "NORMAL");
-            store.join("0123456", user, "sid", "123", null);
-            assertFalse(store.online("0123456", user.userId()));
-            assertNull(store.currentRoomNo(user.userId(), "login"));
+            allow(store, user);
+            store.sessionStore.join("0123456", user, "sid", "123", null);
+            assertFalse(store.snapshots.online("0123456", user.userId()));
+            assertNull(store.sessionStore.currentRoomNo(user.userId(), "login"));
             // 只申请未确认时不能计入发现页，且首次查询空房不需要已有权限缓存。
             assertEquals(List.of(new RoomOnlinePreview("0123456", 0, List.of()),
-                    new RoomOnlinePreview("0765432", 0, List.of())), store.previews(List.of("0123456", "0765432")));
-            store.confirm("0123456", user, "sid");
-            assertTrue(store.online("0123456", user.userId()));
-            assertEquals("0123456", store.currentRoomNo(user.userId(), "login"));
-            assertEquals(RoomRole.ADMIN, store.verify("0123456", user).roomRole());
-            assertEquals("87654321", store.members("0123456", 0, 20).list().getFirst().userId());
-            assertEquals(List.of("87654321"), store.previews(List.of("0123456")).getFirst().userIds());
-            store.leave(user);
-            assertEquals(0, store.previews(List.of("0123456")).getFirst().onlineCount());
-            assertFalse(store.online("0123456", user.userId()));
-            assertNull(store.currentRoomNo(user.userId(), "login"));
-            assertEquals(List.of(), store.members("0123456", 0, 20).list());
-            assertFalse(store.admins("0123456").list().getFirst().online());
+                    new RoomOnlinePreview("0765432", 0, List.of())), store.snapshots.previews(List.of("0123456", "0765432")));
+            store.sessionStore.confirm("0123456", user, "sid");
+            assertTrue(store.snapshots.online("0123456", user.userId()));
+            assertEquals("0123456", store.sessionStore.currentRoomNo(user.userId(), "login"));
+            assertEquals(RoomRole.ADMIN, store.sessionStore.verify("0123456", user).roomRole());
+            assertEquals("87654321", store.roster.members("0123456", 0, 20).list().getFirst().userId());
+            assertEquals(List.of("87654321"), store.snapshots.previews(List.of("0123456")).getFirst().userIds());
+            store.sessionStore.leave(user);
+            assertEquals(0, store.snapshots.previews(List.of("0123456")).getFirst().onlineCount());
+            assertFalse(store.snapshots.online("0123456", user.userId()));
+            assertNull(store.sessionStore.currentRoomNo(user.userId(), "login"));
+            assertEquals(List.of(), store.roster.members("0123456", 0, 20).list());
+            assertFalse(store.roster.admins("0123456").list().getFirst().online());
         } finally {
             redis.shutdown();
         }
@@ -103,52 +112,53 @@ class RoomMemberStoreTest {
             row.setRoomNo(room);
             row.setOwnerUserId("12345678");
             row.setAccessType("OPEN");
-            store.cacheOwner(row.getRoomNo(), row.getOwnerUserId());
-            store.cacheAccess(row.getRoomNo(), row.getAccessType());
-            store.cacheAdmins(row.getRoomNo(), List.of(uid));
+            store.roleCache.cacheOwner(row.getRoomNo(), row.getOwnerUserId());
+            store.accessCache.cacheAccess(row.getRoomNo(), row.getAccessType());
+            store.roleCache.cacheAdmins(row.getRoomNo(), List.of(uid));
             var user = new RoomSessionCommand(room, uid, "login", "sid", "REGULAR", "NORMAL");
-            store.join(room, user, "sid", "123", null);
-            assertNull(store.current(room, user));
+            allow(store, user);
+            store.sessionStore.join(room, user, "sid", "123", null);
+            assertNull(store.sessionStore.current(room, user));
             assertEquals(ErrorCode.ROOM_SESSION_EXPIRED,
-                    assertThrows(BizException.class, () -> store.verify(room, user)).errorCode());
-            var confirmed = store.confirm(room, user, "sid");
-            assertEquals(confirmed, store.current(room, user));
-            assertEquals(confirmed, store.verify(room, user));
+                    assertThrows(BizException.class, () -> store.sessionStore.verify(room, user)).errorCode());
+            var confirmed = store.sessionStore.confirm(room, user, "sid");
+            assertEquals(confirmed, store.sessionStore.current(room, user));
+            assertEquals(confirmed, store.sessionStore.verify(room, user));
             var stale = new RoomSessionCommand(room, uid, "login", "old", "REGULAR", "NORMAL");
             assertEquals(ErrorCode.ROOM_SESSION_EXPIRED,
-                    assertThrows(BizException.class, () -> store.verify(room, stale)).errorCode());
+                    assertThrows(BizException.class, () -> store.sessionStore.verify(room, stale)).errorCode());
             var replaced = new RoomSessionCommand(room, uid, "other", "sid", "REGULAR", "NORMAL");
-            assertNull(store.current(room, replaced));
+            assertNull(store.sessionStore.current(room, replaced));
             assertEquals(ErrorCode.ROOM_SESSION_EXPIRED,
-                    assertThrows(BizException.class, () -> store.verify(room, replaced)).errorCode());
+                    assertThrows(BizException.class, () -> store.sessionStore.verify(room, replaced)).errorCode());
             // 失效准入方式不影响房主、管理员、已确认会话与名单查询。
-            store.invalidateAccess(room);
-            assertFalse(store.accessReady(room));
-            assertTrue(store.ownerReady(room));
-            assertTrue(store.adminsReady(room));
-            assertEquals(RoomRole.ADMIN, store.verify(room, user).roomRole());
-            assertEquals(uid, store.members(room, 0, 1).list().getFirst().userId());
-            store.cacheAccess(room, "PASSWORD");
+            store.accessCache.invalidateAccess(room);
+            assertFalse(store.accessCache.accessReady(room));
+            assertTrue(store.roleCache.ownerReady(room));
+            assertTrue(store.roleCache.adminsReady(room));
+            assertEquals(RoomRole.ADMIN, store.sessionStore.verify(room, user).roomRole());
+            assertEquals(uid, store.roster.members(room, 0, 1).list().getFirst().userId());
+            store.accessCache.cacheAccess(room, "PASSWORD");
             assertEquals("PASSWORD", redis.getBucket(RoomRedisKeys.access(room)).get());
-            store.invalidateAdmins(room);
-            assertTrue(store.ownerReady(room));
-            assertTrue(store.accessReady(room));
-            assertEquals(ErrorCode.BUSY, assertThrows(BizException.class, () -> store.verify(room, user)).errorCode());
-            store.cacheAdmins(room, List.of());
-            assertEquals(RoomRole.MEMBER, store.verify(room, user).roomRole());
-            store.cacheOwner(room, uid);
-            assertEquals(RoomRole.OWNER, store.verify(room, user).roomRole());
+            store.roleCache.invalidateAdmins(room);
+            assertTrue(store.roleCache.ownerReady(room));
+            assertTrue(store.accessCache.accessReady(room));
+            assertEquals(ErrorCode.BUSY, assertThrows(BizException.class, () -> store.sessionStore.verify(room, user)).errorCode());
+            store.roleCache.cacheAdmins(room, List.of());
+            assertEquals(RoomRole.MEMBER, store.sessionStore.verify(room, user).roomRole());
+            store.roleCache.cacheOwner(room, uid);
+            assertEquals(RoomRole.OWNER, store.sessionStore.verify(room, user).roomRole());
             var members = redis.<String, String>getMap(RoomRedisKeys.members(room));
             String original = members.put(uid, "{\"sessionId\":\"old\"}");
             assertEquals(ErrorCode.ROOM_SESSION_EXPIRED,
-                    assertThrows(BizException.class, () -> store.verify(room, user)).errorCode());
+                    assertThrows(BizException.class, () -> store.sessionStore.verify(room, user)).errorCode());
             members.put(uid, original);
             redis.<String>getScoredSortedSet(RoomRedisKeys.HEARTBEAT).add(1, uid);
-            assertNull(store.current(room, user));
+            assertNull(store.sessionStore.current(room, user));
             assertTrue(members.containsKey(uid));
             assertEquals(ErrorCode.ROOM_SESSION_EXPIRED,
-                    assertThrows(BizException.class, () -> store.verify(room, user)).errorCode());
-            store.cleanup();
+                    assertThrows(BizException.class, () -> store.sessionStore.verify(room, user)).errorCode());
+            store.cleanupStore.cleanup();
             assertFalse(members.containsKey(uid));
         } finally {
             redis.shutdown();
@@ -164,37 +174,41 @@ class RoomMemberStoreTest {
         var store = store(redis);
         try {
             assertEquals(ErrorCode.BUSY, assertThrows(BizException.class,
-                    () -> store.members(roomNo, 0, 2)).errorCode());
+                    () -> store.roster.members(roomNo, 0, 2)).errorCode());
             var room = new RoomInfoDO();
             room.setRoomNo(roomNo);
             room.setOwnerUserId("55100005");
             room.setAccessType("OPEN");
-            store.cacheOwner(room.getRoomNo(), room.getOwnerUserId());
-            store.cacheAccess(room.getRoomNo(), room.getAccessType());
-            store.cacheAdmins(room.getRoomNo(), List.of("55100002", "55100007", "55100009"));
+            store.roleCache.cacheOwner(room.getRoomNo(), room.getOwnerUserId());
+            store.accessCache.cacheAccess(room.getRoomNo(), room.getAccessType());
+            store.roleCache.cacheAdmins(room.getRoomNo(), List.of("55100002", "55100007", "55100009"));
             for (int i = 1; i <= 8; i++) {
                 enter(store, roomNo, "5510000" + i);
             }
             var ids = new java.util.ArrayList<String>();
             for (int offset = 0; offset < 8; offset += 2) {
-                var page = store.members(roomNo, offset, 2);
+                var page = store.roster.members(roomNo, offset, 2);
                 assertEquals(8, page.total());
                 assertEquals(8, page.version());
                 page.list().forEach(row -> ids.add(row.userId()));
             }
             assertEquals(List.of("55100005", "55100002", "55100007", "55100001",
                     "55100003", "55100004", "55100006", "55100008"), ids);
-            var admins = store.admins(roomNo);
+            var admins = store.roster.admins(roomNo);
             assertEquals(3, admins.total());
             assertEquals(2, admins.list().stream().filter(row -> row.online()).count());
-            assertEquals(List.of(), store.members(roomNo, Integer.MAX_VALUE, 2).list());
-            store.close(roomNo);
+            assertEquals(List.of(), store.roster.members(roomNo, Integer.MAX_VALUE, 2).list());
+            // 事务提交时必须立即停止准入，成员索引交给异步阶段继续回收。
+            store.cleanupStore.beginClose(roomNo);
             assertTrue(redis.getBucket(RoomRedisKeys.closed(roomNo)).isExists());
-            assertFalse(store.ownerReady(roomNo));
-            assertFalse(store.accessReady(roomNo));
-            assertFalse(store.adminsReady(roomNo));
+            assertFalse(redis.getMap(RoomRedisKeys.members(roomNo)).isExists());
+            store.cleanupStore.close(roomNo);
+            assertTrue(redis.getBucket(RoomRedisKeys.closed(roomNo)).isExists());
+            assertFalse(store.roleCache.ownerReady(roomNo));
+            assertFalse(store.accessCache.accessReady(roomNo));
+            assertFalse(store.roleCache.adminsReady(roomNo));
             assertEquals(ErrorCode.NOT_FOUND, assertThrows(BizException.class,
-                    () -> store.admins(roomNo)).errorCode());
+                    () -> store.roster.admins(roomNo)).errorCode());
         } finally {
             redis.shutdown();
         }
@@ -213,9 +227,9 @@ class RoomMemberStoreTest {
             var rooms = List.of("0812345", "0812346");
             for (String no : rooms) {
                 room.setRoomNo(no);
-                store.cacheOwner(room.getRoomNo(), room.getOwnerUserId());
-                store.cacheAccess(room.getRoomNo(), room.getAccessType());
-                store.cacheAdmins(room.getRoomNo(), List.of());
+                store.roleCache.cacheOwner(room.getRoomNo(), room.getOwnerUserId());
+                store.accessCache.cacheAccess(room.getRoomNo(), room.getAccessType());
+                store.roleCache.cacheAdmins(room.getRoomNo(), List.of());
             }
             var ids = List.of("52100001", "52100002", "52100003", "52100004", "52100005",
                     "52100006", "52100007", "52100008", "52100009", "52100010");
@@ -223,29 +237,29 @@ class RoomMemberStoreTest {
                 enter(store, rooms.getFirst(), id);
                 // 第四人进房后就要能轮播，不能仍按三个可见位置截断。
                 if (ids.get(3).equals(id)) {
-                    assertEquals(ids.subList(0, 4), store.previews(rooms).getFirst().userIds());
+                    assertEquals(ids.subList(0, 4), store.snapshots.previews(rooms).getFirst().userIds());
                 }
             }
-            var first = store.previews(rooms);
+            var first = store.snapshots.previews(rooms);
             assertEquals(new RoomOnlinePreview(rooms.getFirst(), 10, ids.subList(0, 9)), first.getFirst());
             assertEquals(0, first.getLast().onlineCount());
             // 第一位切房后，原房第十位进入轮播候选。两个房间按各自房间号统计。
             enter(store, rooms.getLast(), ids.getFirst());
             assertEquals(List.of(new RoomOnlinePreview(rooms.getFirst(), 9, ids.subList(1, 10)),
-                    new RoomOnlinePreview(rooms.getLast(), 1, List.of(ids.getFirst()))), store.previews(rooms));
+                    new RoomOnlinePreview(rooms.getLast(), 1, List.of(ids.getFirst()))), store.snapshots.previews(rooms));
             // 直接设置过期时间，不依赖定时调度和测试机器时钟。
             redis.<String>getScoredSortedSet(RoomRedisKeys.HEARTBEAT).add(1, ids.get(1));
-            assertEquals(ids.subList(2, 10), store.previews(rooms).getFirst().userIds());
-            store.cleanup();
-            assertEquals(8, store.previews(rooms).getFirst().onlineCount());
-            ReflectionTestUtils.setField(store, "batch", 2);
-            store.close(rooms.getFirst());
-            store.close(rooms.getFirst());
-            assertTrue(store.online(rooms.getLast(), ids.getFirst()));
+            assertEquals(ids.subList(2, 10), store.snapshots.previews(rooms).getFirst().userIds());
+            store.cleanupStore.cleanup();
+            assertEquals(8, store.snapshots.previews(rooms).getFirst().onlineCount());
+            ReflectionTestUtils.setField(store.cleanupStore, "batch", 2);
+            store.cleanupStore.close(rooms.getFirst());
+            store.cleanupStore.close(rooms.getFirst());
+            assertTrue(store.snapshots.online(rooms.getLast(), ids.getFirst()));
             assertEquals(ErrorCode.NOT_FOUND, assertThrows(BizException.class,
-                    () -> store.online(rooms.getFirst(), ids.get(2))).errorCode());
-            assertEquals(new RoomOnlinePreview(rooms.getFirst(), 0, List.of()), store.previews(rooms).getFirst());
-            store.close(rooms.getLast());
+                    () -> store.snapshots.online(rooms.getFirst(), ids.get(2))).errorCode());
+            assertEquals(new RoomOnlinePreview(rooms.getFirst(), 0, List.of()), store.snapshots.previews(rooms).getFirst());
+            store.cleanupStore.close(rooms.getLast());
         } finally {
             redis.shutdown();
         }
@@ -264,41 +278,42 @@ class RoomMemberStoreTest {
             var rooms = List.of("0311000", "0311001", "0311002", "0311003");
             for (String no : rooms) {
                 room.setRoomNo(no);
-                store.cacheOwner(room.getRoomNo(), room.getOwnerUserId());
-                store.cacheAccess(room.getRoomNo(), room.getAccessType());
-                store.cacheAdmins(room.getRoomNo(), List.of());
+                store.roleCache.cacheOwner(room.getRoomNo(), room.getOwnerUserId());
+                store.accessCache.cacheAccess(room.getRoomNo(), room.getAccessType());
+                store.roleCache.cacheAdmins(room.getRoomNo(), List.of());
             }
             var guest = new RoomSessionCommand("0311003", "53100003", "device", "guest", "GUEST", "NORMAL");
-            store.join(guest.roomNo(), guest, "guest", "53100003", null);
-            assertEquals(List.of(), store.onlineRooms("", "", 10));
-            store.confirm(guest.roomNo(), guest, "guest");
+            allow(store, guest);
+            store.sessionStore.join(guest.roomNo(), guest, "guest", "53100003", null);
+            assertEquals(List.of(), store.onlineIndex.onlineRooms("", "", 10));
+            store.sessionStore.confirm(guest.roomNo(), guest, "guest");
             enter(store, "0311000", "53100000");
             enter(store, "0311001", "53100001");
             enter(store, "0311002", "53100002");
             enter(store, "0311002", "53100004");
             // 随机顺序不固定，只检查房间集合、数量及指定起点后的读取范围。
-            var first = store.onlineRooms("", "", 10);
+            var first = store.onlineIndex.onlineRooms("", "", 10);
             assertEquals(4, first.size());
             assertEquals(Set.copyOf(rooms), Set.copyOf(first.stream().map(RoomOnlinePreview::roomNo).toList()));
-            assertEquals(List.of("0311003", "0311000", "0311001"), store.onlineRooms("0311002", "0311002", 10)
+            assertEquals(List.of("0311003", "0311000", "0311001"), store.onlineIndex.onlineRooms("0311002", "0311002", 10)
                     .stream().map(RoomOnlinePreview::roomNo).toList());
-            assertEquals(List.of("0311001"), store.onlineRooms("0311002", "0311000", 10)
+            assertEquals(List.of("0311001"), store.onlineIndex.onlineRooms("0311002", "0311000", 10)
                     .stream().map(RoomOnlinePreview::roomNo).toList());
 
             // 切房后原房还剩一人。最后一人心跳过期时，清理前人数已为零，清理后索引也要消失。
             enter(store, "0311001", "53100004");
-            store.leave(guest);
-            store.close("0311000");
+            store.sessionStore.leave(guest);
+            store.cleanupStore.close("0311000");
             redis.<String>getScoredSortedSet(RoomRedisKeys.HEARTBEAT).add(1, "53100002");
             redis.<String>getScoredSortedSet(RoomRedisKeys.BASE + "0311002:deadlines").add(1, "53100002");
-            var before = store.onlineRooms("0311001", "", 10);
+            var before = store.onlineIndex.onlineRooms("0311001", "", 10);
             assertEquals(2, before.size());
             assertEquals(2, before.getFirst().onlineCount());
             assertEquals(new RoomOnlinePreview("0311002", 0, List.of()), before.getLast());
-            store.cleanup();
-            assertEquals(List.of(before.getFirst()), store.onlineRooms("", "", 10));
-            store.close("0311001");
-            assertEquals(List.of(), store.onlineRooms("", "", 10));
+            store.cleanupStore.cleanup();
+            assertEquals(List.of(before.getFirst()), store.onlineIndex.onlineRooms("", "", 10));
+            store.cleanupStore.close("0311001");
+            assertEquals(List.of(), store.onlineIndex.onlineRooms("", "", 10));
         } finally {
             redis.shutdown();
         }
@@ -315,9 +330,9 @@ class RoomMemberStoreTest {
             room.setRoomNo("0311010");
             room.setOwnerUserId("53100010");
             room.setAccessType("OPEN");
-            store.cacheOwner(room.getRoomNo(), room.getOwnerUserId());
-            store.cacheAccess(room.getRoomNo(), room.getAccessType());
-            store.cacheAdmins(room.getRoomNo(), List.of());
+            store.roleCache.cacheOwner(room.getRoomNo(), room.getOwnerUserId());
+            store.accessCache.cacheAccess(room.getRoomNo(), room.getAccessType());
+            store.roleCache.cacheAdmins(room.getRoomNo(), List.of());
             enter(store, room.getRoomNo(), room.getOwnerUserId());
             // 模拟旧版已在房，只有全局心跳，没有在线房间索引及房内截止时间。
             var online = redis.<String>getScoredSortedSet(RoomRedisKeys.BASE + "online");
@@ -326,38 +341,203 @@ class RoomMemberStoreTest {
             online.remove(room.getRoomNo());
             deadlines.remove(room.getOwnerUserId());
             deadlines.remove("53100011");
-            assertFalse(store.heartbeat("0311010", "53100010", "other"));
+            assertFalse(store.sessionStore.heartbeat("0311010", "53100010", "other"));
             // 迟到的旧房间路由不能续期新房间。
-            assertFalse(store.heartbeat("0311011", "53100010", "device"));
-            assertEquals(List.of(), store.onlineRooms("", "", 10));
-            assertTrue(store.heartbeat("0311010", "53100010", "device"));
+            assertFalse(store.sessionStore.heartbeat("0311011", "53100010", "device"));
+            assertEquals(List.of(), store.onlineIndex.onlineRooms("", "", 10));
+            assertTrue(store.sessionStore.heartbeat("0311010", "53100010", "device"));
             assertEquals(List.of(new RoomOnlinePreview("0311010", 1, List.of("53100010"))),
-                    store.onlineRooms("", "", 10));
+                    store.onlineIndex.onlineRooms("", "", 10));
             // 未续期的旧成员仍在普通名单中，不能出现在人数为一的在线卡片里。
-            assertEquals(2, store.previews(List.of("0311010")).getFirst().onlineCount());
+            assertEquals(2, store.snapshots.previews(List.of("0311010")).getFirst().onlineCount());
             var beats = redis.<String>getScoredSortedSet(RoomRedisKeys.HEARTBEAT);
             assertEquals(beats.getScore("53100010"), deadlines.getScore("53100010"));
             beats.add(1, "53100010");
             deadlines.add(1, "53100010");
-            assertFalse(store.heartbeat("0311010", "53100010", "device"));
-            assertEquals(0, store.onlineRooms("", "", 10).getFirst().onlineCount());
-            store.cleanup();
-            store.close(room.getRoomNo());
+            assertFalse(store.sessionStore.heartbeat("0311010", "53100010", "device"));
+            assertEquals(0, store.onlineIndex.onlineRooms("", "", 10).getFirst().onlineCount());
+            store.cleanupStore.cleanup();
+            store.cleanupStore.close(room.getRoomNo());
             // 升级期间旧实例可能在退房时遗漏在线索引。下次查询应清除这个空房。
             online.add(0, room.getRoomNo());
-            assertEquals(0, store.onlineRooms("", "", 10).getFirst().onlineCount());
-            assertEquals(List.of(), store.onlineRooms("", "", 10));
+            assertEquals(0, store.onlineIndex.onlineRooms("", "", 10).getFirst().onlineCount());
+            assertEquals(List.of(), store.onlineIndex.onlineRooms("", "", 10));
         } finally {
             redis.shutdown();
         }
     }
 
     /** 通过正式申请与确认脚本建立即时在线会话。 */
-    private static void enter(RoomMemberStore store, String roomNo, String userId) {
+    private static void enter(Fixture store, String roomNo, String userId) {
         String sid = roomNo + userId;
         var user = new RoomSessionCommand(roomNo, userId, "device", sid, "REGULAR", "NORMAL");
-        store.join(roomNo, user, sid, userId, null);
-        store.confirm(roomNo, user, sid);
+        allow(store, user);
+        store.sessionStore.join(roomNo, user, sid, userId, null);
+        store.sessionStore.confirm(roomNo, user, sid);
+    }
+
+    /** 黑名单只缓存一份。缓存重建时即使已有旧会话也不能继续续期。 */
+    @Test
+    @EnabledIfSystemProperty(named = "voice.test.redis.port", matches = "[0-9]+")
+    void blacklistRefillsOnceAndRejectsHeartbeat() throws Exception {
+        RedissonClient redis = localRedis();
+        try {
+            var room = new RoomInfoDO();
+            room.setStatus("ACTIVE");
+            String number = "0315201";
+            String user = "88888001";
+            var rooms = Mockito.mock(RoomInfoMapper.class);
+            Mockito.when(rooms.lock(number)).thenReturn(room);
+            var blocks = Mockito.mock(RoomBlacklistMapper.class);
+            Mockito.when(blocks.users(number)).thenReturn(List.of(user));
+            var tx = Mockito.mock(TransactionTemplate.class);
+            Mockito.doCallRealMethod().when(tx).executeWithoutResult(Mockito.any());
+            Mockito.when(tx.execute(Mockito.any())).thenAnswer(call ->
+                    ((TransactionCallback<?>) call.getArgument(0)).doInTransaction(null));
+            var cache = new RoomBlacklistStore();
+            ReflectionTestUtils.setField(cache, "redis", redis);
+            ReflectionTestUtils.setField(cache, "blocks", blocks);
+            ReflectionTestUtils.setField(cache, "rooms", rooms);
+            ReflectionTestUtils.setField(cache, "transactions", tx);
+            var members = store(redis);
+            ReflectionTestUtils.setField(members.sessionStore, "blacklist", cache);
+            members.roleCache.cacheOwner(number, "10000000");
+            members.accessCache.cacheAccess(number, "OPEN");
+            members.roleCache.cacheAdmins(number, List.of());
+            enter(members, number, user);
+            cache.invalidate(number);
+            // 同一轮回填只借一次连接，不同用户必须分别判断是否在黑名单内。
+            try (var workers = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+                var start = new java.util.concurrent.CountDownLatch(1);
+                var results = new java.util.ArrayList<java.util.concurrent.Future<Boolean>>();
+                for (int index = 0; index < 100; index++) {
+                    String account = index % 2 == 0 ? user : "88888002";
+                    results.add(workers.submit(() -> {
+                        start.await();
+                        return cache.blocked(number, account);
+                    }));
+                }
+                start.countDown();
+                for (int index = 0; index < results.size(); index++) {
+                    assertEquals(index % 2 == 0, results.get(index).get(5, java.util.concurrent.TimeUnit.SECONDS));
+                }
+            }
+            Mockito.verify(rooms).lock(number);
+            assertFalse(members.sessionStore.heartbeat(number, user, "device"));
+            assertEquals(ErrorCode.ROOM_BLACKLISTED, assertThrows(BizException.class,
+                    () -> cache.requireAllowed(number, user)).errorCode());
+            var old = new RoomSessionCommand(number, user, "device", number + user, "REGULAR", "NORMAL");
+            assertEquals(ErrorCode.ROOM_BLACKLISTED, assertThrows(BizException.class,
+                    () -> members.sessionStore.verify(number, old)).errorCode());
+            cache.requireAllowed(number, "88888002");
+            Mockito.verify(blocks).users(number);
+            assertEquals(2, redis.getSet(RoomRedisKeys.BASE + number + ":blacklist").size());
+            members.cleanupStore.close(number);
+        } finally {
+            redis.shutdown();
+        }
+    }
+
+    /** 清理补偿只认原会话。即时撤权携带的任务键必须已经写入 Redis。 */
+    @Test
+    @EnabledIfSystemProperty(named = "voice.test.redis.port", matches = "[0-9]+")
+    void removalRetryNeverKicksNewSession() {
+        var redis = localRedis();
+        try {
+            var members = store(redis);
+            String number = "0315202";
+            String user = "88888003";
+            members.roleCache.cacheOwner(number, "10000000");
+            members.accessCache.cacheAccess(number, "OPEN");
+            members.roleCache.cacheAdmins(number, List.of());
+            enter(members, number, user);
+            var tasks = Mockito.mock(RoomEventTaskMapper.class);
+            var removal = new RoomRemovalService();
+            var events = Mockito.mock(ApplicationEventPublisher.class);
+            ReflectionTestUtils.setField(removal, "tasks", tasks);
+            ReflectionTestUtils.setField(removal, "redis", redis);
+            ReflectionTestUtils.setField(removal, "presence", members.presence);
+            ReflectionTestUtils.setField(removal, "events", events);
+            ReflectionTestUtils.setField(removal, "worker", new org.springframework.core.task.SyncTaskExecutor());
+            Mockito.doAnswer(call -> {
+                call.getArgument(0, RoomEventTaskDO.class).setId(41L);
+                return null;
+            }).when(tasks).insert(Mockito.any());
+            removal.enqueue(number, user, members.snapshots.onlineSession(number, user));
+            var task = org.mockito.ArgumentCaptor.forClass(RoomEventTaskDO.class);
+            Mockito.verify(tasks).insert(task.capture());
+            var event = org.mockito.ArgumentCaptor.forClass(RoomRevocationReady.class);
+            Mockito.verify(events).publishEvent(event.capture());
+            assertTrue(redis.getScoredSortedSet(RoomRedisKeys.BASE + "heartbeat:revoke").contains(event.getValue().task()));
+            assertFalse(members.snapshots.online(number, user));
+            var next = new RoomSessionCommand(number, user, "device", "next", "REGULAR", "NORMAL");
+            members.sessionStore.join(number, next, "next", "456", null);
+            members.sessionStore.confirm(number, next, "next");
+            removal.evictOriginal(task.getValue());
+            assertEquals("next", members.snapshots.onlineSession(number, user));
+            members.cleanupStore.close(number);
+        } finally {
+            redis.shutdown();
+        }
+    }
+
+    /** 通知广播包含显式空值，不返回密码或未公开的封面对象键。 */
+    @Test
+    @EnabledIfSystemProperty(named = "voice.test.redis.port", matches = "[0-9]+")
+    void publicDeltaAndRetryWithoutSubscribers() throws Exception {
+        var redis = localRedis();
+        try {
+            String number = "0315203";
+            var room = new RoomInfoDO();
+            room.setRoomNo(number);
+            room.setStatus("ACTIVE");
+            room.setSeatCount(12);
+            room.setPasswordHash("secret");
+            room.setCoverKey("private");
+            var rooms = Mockito.mock(RoomInfoMapper.class);
+            Mockito.when(rooms.getByRoomNo(number)).thenReturn(room);
+            var publisher = new RoomEventDelivery();
+            var tasks = Mockito.mock(RoomEventTaskMapper.class);
+            var presence = Mockito.mock(UserPresenceService.class);
+            Mockito.when(presence.pushChannel()).thenReturn("delta-test");
+            ReflectionTestUtils.setField(publisher, "json", json);
+            ReflectionTestUtils.setField(publisher, "presence", presence);
+            ReflectionTestUtils.setField(publisher, "tasks", tasks);
+            ReflectionTestUtils.setField(publisher, "rooms", rooms);
+            ReflectionTestUtils.setField(publisher, "redis", redis);
+            var task = new RoomEventTaskDO();
+            task.setRoomNo(number);
+            task.setId(15L);
+            task.setEventType("ROOM_INFO_CHANGED");
+            Mockito.when(tasks.claim(Mockito.eq(15L), Mockito.any(), Mockito.any())).thenReturn(1, 1, 0);
+            Mockito.when(tasks.owned(Mockito.eq(15L), Mockito.any())).thenReturn(task);
+            task.setChangedFields("announcement,seatCount");
+            redis.getMap(RoomRedisKeys.members(number)).put("12345678", "member");
+            publisher.publish(15L);
+            Mockito.verify(tasks, Mockito.never()).completeOwned(Mockito.anyLong(), Mockito.any());
+            var received = new java.util.concurrent.CompletableFuture<String>();
+            redis.getTopic(RoomRedisKeys.channel("delta-test")).addListener(String.class,
+                    (channel, body) -> received.complete(body));
+            publisher.publish(15L);
+            var data = json.readTree(received.get(3, java.util.concurrent.TimeUnit.SECONDS)).path("data");
+            assertTrue(data.path("announcement").isNull());
+            assertEquals(12, data.path("seatCount").asInt());
+            assertFalse(data.has("passwordHash"));
+            assertFalse(data.has("coverKey"));
+            // 已由补偿完成的任务，迟到的即时线程不能再读房间、广播或删除。
+            publisher.publish(15L);
+            Mockito.verify(rooms, Mockito.times(2)).getByRoomNo(number);
+            Mockito.verify(tasks).completeOwned(Mockito.eq(15L), Mockito.any());
+            redis.getKeys().delete(RoomRedisKeys.members(number));
+        } finally {
+            redis.shutdown();
+        }
+    }
+
+    /** 模拟准入检查已回填的黑名单缓存。 */
+    private static void allow(Fixture store, RoomSessionCommand user) {
+        var redis = store.redis;
+        redis.getSet(RoomRedisKeys.BASE + user.roomNo() + ":blacklist").add("ready");
     }
 
     /** 仅连接测试参数指定的本机临时 Redis，测试数据随临时实例销毁。 */
@@ -373,38 +553,59 @@ class RoomMemberStoreTest {
     void separatesStateCodesFromInvalidJson() {
         var user = new RoomSessionCommand("0123456", "87654321", "login", "sid", "REGULAR", "NORMAL");
         assertEquals(ErrorCode.ROOM_SESSION_EXPIRED, assertThrows(BizException.class,
-                () -> storeReturning("invalid").confirm("0123456", user, "sid")).errorCode());
+                () -> storeReturning("invalid").sessionStore.confirm("0123456", user, "sid")).errorCode());
         assertEquals(ErrorCode.BUSY, assertThrows(BizException.class,
-                () -> storeReturning("busy").confirm("0123456", user, "sid")).errorCode());
-        assertThrows(IllegalStateException.class, () -> storeReturning("null").confirm("0123456", user, "sid"));
-        assertThrows(IllegalStateException.class, () -> storeReturning("{").confirm("0123456", user, "sid"));
+                () -> storeReturning("busy").sessionStore.confirm("0123456", user, "sid")).errorCode());
+        assertThrows(IllegalStateException.class, () -> storeReturning("null").sessionStore.confirm("0123456", user, "sid"));
+        assertThrows(IllegalStateException.class, () -> storeReturning("{").sessionStore.confirm("0123456", user, "sid"));
         var offline = Mockito.mock(RedissonClient.class);
         Mockito.when(offline.createBatch()).thenThrow(new org.redisson.client.RedisException("down"));
         assertEquals(ErrorCode.ROOM_UNAVAILABLE, assertThrows(BizException.class,
-                () -> store(offline).previews(List.of("0123456"))).errorCode());
+                () -> store(offline).snapshots.previews(List.of("0123456"))).errorCode());
         var broken = storeReturning("{\"roomRole\":\"private-value\"}");
-        var error = assertThrows(IllegalStateException.class, () -> broken.confirm("0123456", user, "sid"));
+        var error = assertThrows(IllegalStateException.class, () -> broken.sessionStore.confirm("0123456", user, "sid"));
         assertFalse(error.getMessage().contains("private-value"));
         assertNull(error.getCause());
     }
 
     /** 在 Redisson 返回处模拟脚本结果，验证真实的状态分支和 JSON 解析顺序。 */
-    private RoomMemberStore storeReturning(String reply) {
+    private Fixture storeReturning(String reply) {
         var redis = Mockito.mock(RedissonClient.class);
         var script = Mockito.mock(RScript.class, invocation -> reply);
         Mockito.when(redis.getScript()).thenReturn(script);
         return store(redis);
     }
 
-    /** 为模拟客户端和真实 Redis 配置相同的频道和 JSON 映射。 */
-    private RoomMemberStore store(RedissonClient redis) {
+    /** 使用同一个隔离客户端组装各职责，跨组件覆盖会话和名单一致性。 */
+    private Fixture store(RedissonClient redis) {
         var presence = Mockito.mock(UserPresenceService.class);
         Mockito.when(presence.pushChannel()).thenReturn("test-push");
-        RoomMemberStore store = new RoomMemberStore();
-        ReflectionTestUtils.setField(store, "presence", presence);
-        ReflectionTestUtils.setField(store, "redis", redis);
-        ReflectionTestUtils.setField(store, "json", json);
-        return store;
+        var sessions = new RoomSessionStore();
+        var cleanup = new RoomCleanupStore();
+        var roles = new RoomRoleCache();
+        var access = new RoomAccessCache();
+        var delivery = new RoomEventDelivery();
+        for (Object bean : List.of(sessions, cleanup, roles, access, delivery)) {
+            ReflectionTestUtils.setField(bean, "redis", redis);
+        }
+        for (Object bean : List.of(sessions, cleanup, delivery)) {
+            ReflectionTestUtils.setField(bean, "presence", presence);
+        }
+        ReflectionTestUtils.setField(sessions, "json", json);
+        var snapshots = new RoomSnapshots(redis);
+        return new Fixture(redis, presence, sessions, cleanup, roles, access, new RoomRoster(redis), snapshots,
+                new RoomOnlineIndex(redis, snapshots), delivery);
+    }
+
+    /**
+     * 跨组件 Redis 回归所需的真实读写对象。
+     *
+     * @author scx
+     */
+    private record Fixture(RedissonClient redis, UserPresenceService presence, RoomSessionStore sessionStore,
+                           RoomCleanupStore cleanupStore, RoomRoleCache roleCache, RoomAccessCache accessCache,
+                           RoomRoster roster, RoomSnapshots snapshots, RoomOnlineIndex onlineIndex,
+                           RoomEventDelivery delivery) {
     }
 
     /** 脚本只提供会话字段，声网凭证留给后续签发。 */
@@ -429,5 +630,37 @@ class RoomMemberStoreTest {
         assertEquals(RoomRole.ADMIN, result.list().getFirst().roomRole());
         assertNull(result.list().getFirst().joinTime());
         assertThrows(UnsupportedOperationException.class, () -> result.list().clear());
+    }
+
+    /** 角色改变立即使旧游标失效，回填和异步补发不能重复推进成员版本。 */
+    @Test
+    @EnabledIfSystemProperty(named = "voice.test.redis.port", matches = "[0-9]+")
+    void invalidatesCursorBeforeRoleBroadcast() {
+        var redis = localRedis();
+        String room = "0239921";
+        String user = "88880012";
+        String version = RoomRedisKeys.BASE + room + ":memberVersion";
+        try {
+            var members = store(redis);
+            long before = redis.getAtomicLong(version).get();
+            members.roleCache.invalidateAdmins(room);
+            assertEquals(before + 1, redis.getAtomicLong(version).get());
+            members.roleCache.cacheAdmins(room, List.of(user));
+            members.delivery.publishRole(room, user, RoomRole.ADMIN);
+            // 房内有人且没有 WS 订阅者时需重试。已反转的旧通知无须再投递。
+            var roster = redis.getMap(RoomRedisKeys.members(room));
+            roster.put(user, "member");
+            try {
+                assertEquals(ErrorCode.BUSY, assertThrows(BizException.class,
+                        () -> members.delivery.publishRole(room, user, RoomRole.ADMIN)).errorCode());
+                members.delivery.publishRole(room, user, RoomRole.MEMBER);
+            } finally {
+                roster.remove(user);
+            }
+            assertEquals(before + 1, redis.getAtomicLong(version).get());
+        } finally {
+            redis.getKeys().delete(version, RoomRedisKeys.admins(room), RoomRedisKeys.BASE + room + ":version");
+            redis.shutdown();
+        }
     }
 }

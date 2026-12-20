@@ -3,7 +3,6 @@ package com.voice.user.service.impl;
 import com.voice.common.error.BizException;
 import com.voice.common.error.ErrorCode;
 import com.voice.common.text.CursorCodec;
-import com.voice.user.dao.UserAccountMapper;
 import com.voice.user.dao.UserMomentMapper;
 import com.voice.user.dataobject.UserAccountDO;
 import com.voice.user.enums.AccountStatus;
@@ -45,7 +44,6 @@ class MomentViewSupportTest {
         var views = new MomentViewSupport();
         ReflectionTestUtils.setField(views, "moments", mapper);
         ReflectionTestUtils.setField(views, "rows", new MomentRowSupport());
-        ReflectionTestUtils.setField(views, "accounts", mock(UserAccountMapper.class));
         var service = new MomentServiceImpl();
         ReflectionTestUtils.setField(service, "views", views);
         var query = new MomentQuery();
@@ -63,46 +61,46 @@ class MomentViewSupportTest {
 
     @Test
     void strangerCanFollow() {
-        assertTrue(MomentViewSupport.followable("1", author(2L, AccountStatus.NORMAL), UserRelationStatus.NONE));
-        assertTrue(MomentViewSupport.followable("1", author(2L, AccountStatus.NORMAL), UserRelationStatus.FOLLOWED));
+        assertTrue(MomentViewAssembler.followable("1", "NORMAL", author(2L, AccountStatus.NORMAL), UserRelationStatus.NONE));
+        assertTrue(MomentViewAssembler.followable("1", "NORMAL", author(2L, AccountStatus.NORMAL), UserRelationStatus.FOLLOWED));
     }
 
     @Test
     void anonymousCanFollow() {
-        assertTrue(MomentViewSupport.followable(null, author(2L, AccountStatus.NORMAL), UserRelationStatus.NONE));
+        assertTrue(MomentViewAssembler.followable(null, null, author(2L, AccountStatus.NORMAL), UserRelationStatus.NONE));
     }
 
     @Test
     void alreadyFollowingOrSelfCannotFollow() {
         UserAccountDO author = author(2L, AccountStatus.NORMAL);
-        assertFalse(MomentViewSupport.followable("2", author, UserRelationStatus.NONE));
-        assertFalse(MomentViewSupport.followable("1", author, UserRelationStatus.FOLLOWING));
-        assertFalse(MomentViewSupport.followable("1", author, UserRelationStatus.FRIEND));
+        assertFalse(MomentViewAssembler.followable("2", "NORMAL", author, UserRelationStatus.NONE));
+        assertFalse(MomentViewAssembler.followable("1", "NORMAL", author, UserRelationStatus.FOLLOWING));
+        assertFalse(MomentViewAssembler.followable("1", "NORMAL", author, UserRelationStatus.FRIEND));
     }
 
     @Test
     void bannedOrCancelledCannotFollow() {
-        assertFalse(MomentViewSupport.followable("1", author(2L, AccountStatus.BANNED), UserRelationStatus.NONE));
-        assertFalse(MomentViewSupport.followable(null, author(2L, AccountStatus.BANNED), UserRelationStatus.NONE));
-        assertFalse(MomentViewSupport.followable("1", author(2L, AccountStatus.CANCELLED), UserRelationStatus.NONE));
+        assertFalse(MomentViewAssembler.followable("1", "NORMAL", author(2L, AccountStatus.BANNED), UserRelationStatus.NONE));
+        assertFalse(MomentViewAssembler.followable(null, null, author(2L, AccountStatus.BANNED), UserRelationStatus.NONE));
+        assertFalse(MomentViewAssembler.followable("1", "NORMAL", author(2L, AccountStatus.CANCELLED), UserRelationStatus.NONE));
     }
 
     @Test
     void incompleteCannotFollowOrBeFollowed() {
-        assertFalse(MomentViewSupport.followable("1", author(2L, AccountStatus.INCOMPLETE), UserRelationStatus.NONE));
-        assertFalse(MomentViewSupport.followable(null, author(2L, AccountStatus.INCOMPLETE), UserRelationStatus.NONE));
-        assertFalse(MomentViewSupport.followable("1", AccountStatus.INCOMPLETE.name(),
+        assertFalse(MomentViewAssembler.followable("1", "NORMAL", author(2L, AccountStatus.INCOMPLETE), UserRelationStatus.NONE));
+        assertFalse(MomentViewAssembler.followable(null, null, author(2L, AccountStatus.INCOMPLETE), UserRelationStatus.NONE));
+        assertFalse(MomentViewAssembler.followable("1", AccountStatus.INCOMPLETE.name(),
                 author(2L, AccountStatus.NORMAL), UserRelationStatus.NONE));
-        assertFalse(MomentViewSupport.followable("1", AccountStatus.BANNED.name(),
+        assertFalse(MomentViewAssembler.followable("1", AccountStatus.BANNED.name(),
                 author(2L, AccountStatus.NORMAL), UserRelationStatus.NONE));
     }
 
     @Test
     void missingOrCancelledAuthorIsHiddenFromSquare() {
-        assertFalse(MomentViewSupport.visibleAuthor(null));
-        assertFalse(MomentViewSupport.visibleAuthor(author(2L, AccountStatus.CANCELLED)));
-        assertTrue(MomentViewSupport.visibleAuthor(author(2L, AccountStatus.NORMAL)));
-        assertTrue(MomentViewSupport.visibleAuthor(author(2L, AccountStatus.BANNED)));
+        assertFalse(MomentViewAssembler.visibleAuthor(null));
+        assertFalse(MomentViewAssembler.visibleAuthor(author(2L, AccountStatus.CANCELLED)));
+        assertTrue(MomentViewAssembler.visibleAuthor(author(2L, AccountStatus.NORMAL)));
+        assertTrue(MomentViewAssembler.visibleAuthor(author(2L, AccountStatus.BANNED)));
     }
 
     private static UserAccountDO author(long id, AccountStatus status) {
@@ -111,5 +109,21 @@ class MomentViewSupportTest {
         account.setUserId(String.valueOf(id));
         account.setStatus(status.name());
         return account;
+    }
+
+    /** 同页评论人与被回复用户合并去重，一次加载。 */
+    @Test
+    void commentsAndTargetsShareOneLookup() {
+        var rows = new MomentRowSupport();
+        var accounts = mock(com.voice.user.dao.UserAccountMapper.class);
+        ReflectionTestUtils.setField(rows, "accounts", accounts);
+        var first = new com.voice.user.dataobject.UserMomentCommentDO();
+        first.setUserId("10000001");
+        first.setReplyToUserId("20000002");
+        var second = new com.voice.user.dataobject.UserMomentCommentDO();
+        second.setUserId("20000002");
+        rows.wrapComments(java.util.List.of(first, second));
+        verify(accounts).listMomentProfiles(java.util.List.of("10000001", "20000002"));
+        org.mockito.Mockito.verifyNoMoreInteractions(accounts);
     }
 }

@@ -1,6 +1,6 @@
 package com.voice.user.service;
 
-import com.voice.user.dataobject.BizOutboxDO;
+import com.voice.user.model.OutboxFrame;
 import com.voice.user.enums.OutboxFrameType;
 
 /**
@@ -18,13 +18,8 @@ public interface BizOutboxPublisher {
      */
     void enqueue(String userId, OutboxFrameType messageType, String payload);
 
-    /**
-     * 发布这一行。成功则改成 SENT。失败后退避重试，达上限标记 FAILED。
-     *
-     * @param row 待发布行
-     * @return 已经发出为 true
-     */
-    boolean publish(BizOutboxDO row);
+    /** 同一接收人的一组帧分别持久化，提交后按写入顺序投递。 */
+    void enqueueBatch(String userId, java.util.List<OutboxFrame> frames);
 
     /**
      * 取出待发布行并补发。

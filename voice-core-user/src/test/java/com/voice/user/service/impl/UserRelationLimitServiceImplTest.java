@@ -53,4 +53,18 @@ class UserRelationLimitServiceImplTest {
         assertEquals(1000, limits.current().followingLimit());
         assertEquals(500, limits.current().friendLimit());
     }
+
+    /** 已提交的新配置仍未失效缓存时，新增关注使用库内的实际上限。 */
+    @Test
+    void followUsesFreshLimits() {
+        var row = new UserSettingDO();
+        row.setFollowingLimit(25);
+        row.setFriendLimit(30);
+        when(settings.get()).thenReturn(row);
+        assertEquals(1000, limits.current().followingLimit());
+        var actual = limits.forFollow();
+        assertEquals(25, actual.followingLimit());
+        assertEquals(30, actual.friendLimit());
+        org.mockito.Mockito.verify(settings).get();
+    }
 }

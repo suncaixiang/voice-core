@@ -40,10 +40,25 @@ import static org.mockito.Mockito.when;
  * @author scx
  */
 class ImAccountServiceImplTest {
+    /** 手动推进异步队列，验证提交线程不领取任务。 */
+    private final java.util.Queue<Runnable> pending = new java.util.ArrayDeque<>();
+
+    /** 捕获任务，与提交线程分开验证。 */
+    @org.junit.jupiter.api.BeforeEach
+    void captureTasks() {
+        var tasks = org.mockito.Mockito.mock(com.voice.user.manager.CommittedTasks.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "tasks", tasks);
+        org.mockito.Mockito.doAnswer(call -> pending.add(call.getArgument(0)))
+                .when(tasks).register(org.mockito.ArgumentMatchers.any());
+    }
+
     private final UserImAccountMapper accounts = mock(UserImAccountMapper.class);
     private final UserAccountMapper users = mock(UserAccountMapper.class);
     private final AgoraChatClient chat = mock(AgoraChatClient.class);
     private final AgoraChatProperties properties = new AgoraChatProperties();
+    /** 实际注册逻辑。 */
+    private final ImRegistration registration = new ImRegistration();
+    /** 聊天目标校验。 */
     private final ImChatSupport chatSupport = new ImChatSupport();
     private final ImAccountServiceImpl service = new ImAccountServiceImpl();
 
@@ -54,14 +69,15 @@ class ImAccountServiceImplTest {
         var lock = mock(org.redisson.api.RLock.class);
         when(redis.getLock(any(String.class))).thenReturn(lock);
         when(lock.tryLock()).thenReturn(true);
-        ReflectionTestUtils.setField(chatSupport, "redis", redis);
-        ReflectionTestUtils.setField(chatSupport, "accounts", accounts);
+        ReflectionTestUtils.setField(registration, "redis", redis);
+        ReflectionTestUtils.setField(registration, "accounts", accounts);
         ReflectionTestUtils.setField(chatSupport, "users", users);
-        ReflectionTestUtils.setField(chatSupport, "chat", chat);
+        ReflectionTestUtils.setField(registration, "chat", chat);
         ReflectionTestUtils.setField(service, "accounts", accounts);
         ReflectionTestUtils.setField(service, "users", users);
         ReflectionTestUtils.setField(service, "chat", chat);
         ReflectionTestUtils.setField(service, "properties", properties);
+        ReflectionTestUtils.setField(service, "registration", registration);
         ReflectionTestUtils.setField(service, "chatSupport", chatSupport);
         when(chat.ready()).thenReturn(true);
         when(chat.appId()).thenReturn("970ca35de60c44645bbae8a215061b33");
@@ -79,6 +95,7 @@ class ImAccountServiceImplTest {
             return 1;
         });
         service.enqueue("37261948");
+        pending.remove().run();
         verify(accounts).insert(isA(UserImAccountDO.class));
         verify(accounts).markRegistered(eq(1L), eq("uuid-1"), any());
     }
@@ -89,6 +106,7 @@ class ImAccountServiceImplTest {
         when(accounts.getByUserId("37261948")).thenReturn(null, existing);
         doThrow(new DuplicateKeyException("dup")).when(accounts).insert(isA(UserImAccountDO.class));
         service.enqueue("37261948");
+        pending.remove().run();
         verify(chat, never()).register(any());
         verify(accounts, never()).markRegistered(anyLong(), any(), any());
     }
@@ -96,7 +114,7 @@ class ImAccountServiceImplTest {
     @Test
     void registeredRowIsNotOverwritten() {
         when(accounts.getByUserId("37261948")).thenReturn(registered("uuid-keep"));
-        assertTrue(service.registerRemote("37261948"));
+        assertTrue(registration.registerRemote("37261948"));
         verify(chat, never()).register(any());
         verify(accounts, never()).markRegistered(anyLong(), any(), any());
     }
@@ -111,7 +129,7 @@ class ImAccountServiceImplTest {
             row.setProviderUuid("uuid-2");
             return 1;
         });
-        assertTrue(service.registerRemote("37261948"));
+        assertTrue(registration.registerRemote("37261948"));
         verify(accounts).markRegistered(eq(1L), eq("uuid-2"), any());
     }
 
@@ -119,7 +137,7 @@ class ImAccountServiceImplTest {
     void registerFailureMarksFailed() {
         when(accounts.getByUserId("37261948")).thenReturn(pending());
         when(chat.register("u37261948")).thenThrow(new BizException(ErrorCode.IM_UNAVAILABLE));
-        assertEquals(false, service.registerRemote("37261948"));
+        assertEquals(false, registration.registerRemote("37261948"));
         verify(accounts).markFailed(1L);
         verify(accounts, never()).markRegistered(anyLong(), any(), any());
     }

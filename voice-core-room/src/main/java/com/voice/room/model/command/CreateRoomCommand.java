@@ -19,6 +19,6 @@ public class CreateRoomCommand {
     private String backgroundKey;
     /** 简介。可空。 */
     private String introduction;
-    /** 后台代建时为 true。不拦曾经建过的房间，只拦未解散的。 */
-    private boolean adminCreate;
+    /** 房间公告，可空，最多三百字符。 */
+    private String announcement;
 }

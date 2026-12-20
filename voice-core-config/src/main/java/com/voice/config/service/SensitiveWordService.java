@@ -1,5 +1,6 @@
 package com.voice.config.service;
 
+import com.voice.config.model.ConfigChange;
 import com.voice.common.api.OffsetPage;
 import com.voice.config.dataobject.SensitiveWordDO;
 import com.voice.config.model.SensitiveWordQuery;
@@ -18,6 +19,9 @@ public interface SensitiveWordService {
      * @return 替换后的文本。原文为空时原样返回
      */
     String mask(String text);
+
+    /** 获取仅供本次业务使用的过滤器，多个字段共用一份词表。 */
+    java.util.function.UnaryOperator<String> masker();
 
     /**
      * 分页查询屏蔽词。
@@ -49,12 +53,12 @@ public interface SensitiveWordService {
      * @param id 主键
      * @param command 类型和词
      */
-    void update(long id, SensitiveWordCommand command);
+    ConfigChange<SensitiveWordCommand> update(long id, SensitiveWordCommand command);
 
     /**
      * 按主键删除。
      *
      * @param id 主键
      */
-    void delete(long id);
+    SensitiveWordCommand delete(long id);
 }

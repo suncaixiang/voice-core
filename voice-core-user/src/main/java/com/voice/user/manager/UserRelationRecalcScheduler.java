@@ -5,8 +5,9 @@ import com.voice.user.service.UserRelationService;
 import jakarta.annotation.Resource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.scheduling.annotation.Scheduled;
-import org.springframework.stereotype.Component;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
+import java.time.Duration;
 
 import org.redisson.api.RedissonClient;
 
@@ -15,7 +16,6 @@ import org.redisson.api.RedissonClient;
  *
  * @author scx
  */
-@Component
 public class UserRelationRecalcScheduler {
     /** 同环境实例共享进度，不同环境独立扫描。 */
     @org.springframework.beans.factory.annotation.Value("${voice.jobs.prefix:voice}")
@@ -35,7 +35,20 @@ public class UserRelationRecalcScheduler {
     /**
      * 每隔一段时间校准一批。扫完再从头。
      */
-    @Scheduled(fixedDelayString = "PT10M")
+    @Resource
+    private FixedDelayJobs jobs;
+    /** 长批次工作使用单独执行器，不能拖住其他扫描。 */
+    @Resource(name = "relationWorker")
+    private org.springframework.core.task.TaskExecutor worker;
+
+
+    /** 服务就绪后注册一次。 */
+    @EventListener(ApplicationReadyEvent.class)
+    public void start() {
+        jobs.repeat("relations", Duration.ofMinutes(10), worker, this::recalculateBatch);
+    }
+
+    /** 处理一轮到期任务。 */
     public void recalculateBatch() {
         try {
             RedisBatch.scan(redis, jobPrefix + ":relation:recalc", cursor -> relations.recalculateBatch(cursor, BATCH));

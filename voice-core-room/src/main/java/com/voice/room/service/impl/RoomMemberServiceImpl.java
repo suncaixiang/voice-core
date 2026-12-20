@@ -30,9 +30,9 @@ public class RoomMemberServiceImpl implements RoomMemberService {
     /** 管理员写入与缓存回填复用同一房间锁。 */
     @Resource
     private RoomMemberSnapshot snapshot;
-    /** 在线状态和管理员缓存。 */
+    /** 成员和管理员名单。 */
     @Resource
-    private RoomMemberStore store;
+    private RoomRoster roster;
     /** 成员名单和管理员名单共用的公开资料装配。 */
     @Resource
     private RoomMemberProfiles profiles;
@@ -43,14 +43,15 @@ public class RoomMemberServiceImpl implements RoomMemberService {
         // 多取一条判断有没有下一页。偏移来自游标主键。
         CursorCodec.Cursor decoded = CursorPages.decode(cursor);
         long offset = offsetOf(decoded);
-        RoomMemberListView raw = snapshot.read(roomNo, () -> store.members(roomNo, offset, CursorPages.fetchSize(pageSize)));
+        RoomMemberListView raw = snapshot.read(roomNo, () -> roster.members(roomNo, offset, CursorPages.fetchSize(pageSize)));
         // 进退房或角色变化会改变排序，旧偏移不能用于新快照。
-        if (decoded != null && decoded.millis() != raw.version()) {
+        if (decoded != null && decoded.millis() != raw.memberVersion()) {
             throw new BizException(ErrorCode.ROOM_LIST_CHANGED);
         }
-        List<RoomMemberView> fetched = profiles.load(raw).list();
+        // 额外的一行只判断下一页，无需读取其用户资料。
+        List<RoomMemberView> fetched = raw.list();
         List<RoomMemberView> items = CursorPages.pageRows(fetched, pageSize);
-        return new RoomMemberPageView(raw.version(), items, nextOffsetCursor(raw.version(), offset, pageSize, fetched.size()));
+        return new RoomMemberPageView(raw.version(), profiles.load(items), nextOffsetCursor(raw.memberVersion(), offset, pageSize, fetched.size()));
     }
 
     /**

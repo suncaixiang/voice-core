@@ -110,8 +110,15 @@ class RoomSettingServiceImplTest {
         input.setDefaultSeatCount(seats);
         input.setDefaultRoomCoverKey(" " + COVER + " ");
         when(resources.find(ImageScene.ADMIN, COVER)).thenReturn(new MediaResourceDO());
+        var before = new RoomSetting();
+        before.setAdminLimit(8);
+        before.setDefaultSeatMode("QUEUE");
+        when(mapper.lockSingleton()).thenReturn(before);
         when(mapper.update(input)).thenReturn(1);
-        service.update(input);
+        input.setDefaultSeatMode(null);
+        var change = service.update(input);
+        org.junit.jupiter.api.Assertions.assertEquals(8, change.before().getAdminLimit());
+        org.junit.jupiter.api.Assertions.assertEquals("QUEUE", change.after().getDefaultSeatMode());
         assertEquals(200, input.getAdminLimit());
         assertEquals(seats, input.getDefaultSeatCount());
         assertEquals(COVER, input.getDefaultRoomCoverKey());

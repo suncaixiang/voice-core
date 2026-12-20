@@ -67,10 +67,11 @@ class MediaReviewConcurrencyTest {
                     () -> mock(com.voice.infrastructure.media.MediaStorageService.class));
             context.registerBean(com.voice.infrastructure.contentsecurity.ContentSecurityService.class,
                     () -> mock(com.voice.infrastructure.contentsecurity.ContentSecurityService.class));
-            context.registerBean("applicationTaskExecutor", TaskExecutor.class, () -> mock(TaskExecutor.class));
+            context.registerBean("mediaReviewWorker", TaskExecutor.class, () -> mock(TaskExecutor.class));
             context.registerBean("userTransactionManager", org.springframework.transaction.PlatformTransactionManager.class,
                     () -> mock(org.springframework.transaction.PlatformTransactionManager.class));
-            context.register(MediaReviewHandlers.class, MediaReviewCoordinator.class, MediaReviewServiceImpl.class);
+            context.register(MediaReviewHandlers.class, MachineReviewWorker.class, HumanReviewBatch.class,
+                    MediaReviewOutcomes.class, MediaReviewCoordinator.class, MediaReviewServiceImpl.class);
             context.refresh();
             assertEquals(4, context.getBeansOfType(MediaReviewHandler.class).size());
             assertEquals(1, context.getBeansOfType(MediaReviewCoordinator.class).size());
@@ -113,35 +114,76 @@ class MediaReviewConcurrencyTest {
     /** 在同一张审核单上验证两次分发的先后顺序。 */
     private void checkOverride(ModerationStatus status, boolean humanPassed) {
         var mapper = mock(MediaReviewRecordMapper.class);
-        var service = new MediaReviewCoordinator(handlers(mock(MediaResourceService.class)));
-        ReflectionTestUtils.setField(service, "reviews", mapper);
+        var outcomes = new MediaReviewOutcomes(handlers(mock(MediaResourceService.class)));
+        var service = new MachineReviewWorker(mapper, outcomes);
+        var human = new HumanReviewBatch(mapper, outcomes);
         MediaReviewRecordDO row = pending(mapper);
         service.finish(7L, "current", ImageModerationResult.of(status, "", List.of(), "", 1L, ""));
         // 机审完成不能关闭人工待办。
         assertEquals("PENDING", row.getHumanStatus());
-        service.decide(List.of(7L), humanPassed, 42L, "复核");
+        human.decide(List.of(7L), humanPassed, 42L, "复核");
         var order = org.mockito.Mockito.inOrder(changes);
         order.verify(changes).complete(new MediaReviewDecision(7L, 8L, !humanPassed, false));
         order.verify(changes).complete(new MediaReviewDecision(7L, 8L, humanPassed, true));
         assertEquals(status.name(), row.getMachineStatus());
         assertEquals(humanPassed ? "PASS" : "REJECT", row.getHumanStatus());
-        assertThrows(BizException.class, () -> service.decide(List.of(7L), !humanPassed, 43L, null));
+        assertThrows(BizException.class, () -> human.decide(List.of(7L), !humanPassed, 43L, null));
     }
 
     /** 人工先拒绝，后到的机审通过仍需保存，但不能恢复原图。 */
     @Test
     void lateApprovalOnlyRecordsMachineFields() {
         var mapper = mock(MediaReviewRecordMapper.class);
-        var service = new MediaReviewCoordinator(handlers(mock(MediaResourceService.class)));
-        ReflectionTestUtils.setField(service, "reviews", mapper);
+        var outcomes = new MediaReviewOutcomes(handlers(mock(MediaResourceService.class)));
+        var service = new MachineReviewWorker(mapper, outcomes);
+        var human = new HumanReviewBatch(mapper, outcomes);
         MediaReviewRecordDO row = pending(mapper);
-        service.decide(List.of(7L), false, 42L, "拒绝");
+        human.decide(List.of(7L), false, 42L, "拒绝");
         service.finish(7L, "current", ImageModerationResult.of(ModerationStatus.PASS, "low", List.of(), "", 1L, ""));
         verify(mapper).finish(row, "current");
         assertEquals("REJECT", row.getHumanStatus());
         assertEquals("PASS", row.getMachineStatus());
         verify(changes).complete(new MediaReviewDecision(7L, 8L, false, true));
         org.mockito.Mockito.verifyNoMoreInteractions(changes);
+    }
+
+    /** 逆序提交同一动态的两张图片，必须先锁齐 A、B 才能触碰动态及资源。 */
+    @Test
+    void locksEntireBatchBeforeApplyingAnyDecision() {
+        var mapper = mock(MediaReviewRecordMapper.class);
+        var resources = mock(MediaResourceService.class);
+        var outcomes = new MediaReviewOutcomes(handlers(resources));
+        var coordinator = new HumanReviewBatch(mapper, outcomes);
+        var first = pending(mapper);
+        first.setScene("MOMENT");
+        var next = new MediaReviewRecordDO();
+        next.setId(9L);
+        next.setResourceId(10L);
+        next.setScene("MOMENT");
+        next.setMachineStatus("PENDING");
+        next.setHumanStatus("PENDING");
+        when(mapper.lock(9L)).thenReturn(next);
+        when(mapper.decide(next)).thenReturn(1);
+        when(mapper.orderByTarget(java.util.Set.of(7L, 9L))).thenReturn(List.of(9L, 7L));
+        coordinator.decide(List.of(9L, 7L, 9L), true, 33L, null);
+        var order = org.mockito.Mockito.inOrder(mapper, moments);
+        order.verify(mapper).lock(7L);
+        order.verify(mapper).lock(9L);
+        order.verify(mapper).decide(next);
+        order.verify(moments).onImageReviewed(10L, true);
+        order.verify(mapper).decide(first);
+        order.verify(moments).onImageReviewed(8L, true);
+    }
+
+    /** 批中一条已失效时，在任何展示处理之前结束。 */
+    @Test
+    void invalidSecondReviewDoesNotDispatchFirst() {
+        var mapper = mock(MediaReviewRecordMapper.class);
+        var outcomes = new MediaReviewOutcomes(handlers(mock(MediaResourceService.class)));
+        var coordinator = new HumanReviewBatch(mapper, outcomes);
+        pending(mapper);
+        assertThrows(BizException.class, () -> coordinator.decide(List.of(7L, 9L), true, 33L, null));
+        verifyNoInteractions(changes, moments);
     }
 
     /** 模拟刚创建的换图审核单及有效机审领取编号。 */
@@ -174,7 +216,7 @@ class MediaReviewConcurrencyTest {
     /** 提交前不投递，调用方清空列表不影响已登记任务。 */
     @Test
     void submitsDistinctSnapshotOnlyAfterCommit() {
-        var coordinator = new MediaReviewCoordinator(handlers(mock(MediaResourceService.class)));
+        var coordinator = new MediaReviewCoordinator();
         TaskExecutor worker = mock(TaskExecutor.class);
         ReflectionTestUtils.setField(coordinator, "worker", worker);
         TransactionSynchronizationManager.initSynchronization();
@@ -184,10 +226,33 @@ class MediaReviewConcurrencyTest {
             ids.clear();
             verifyNoInteractions(worker);
             TransactionSynchronizationManager.getSynchronizations().forEach(TransactionSynchronization::afterCommit);
+            coordinator.submitAfterCommit(List.of(7L, 8L));
+            TransactionSynchronizationManager.getSynchronizations().getLast().afterCommit();
             verify(worker, org.mockito.Mockito.times(2)).execute(org.mockito.ArgumentMatchers.any());
         } finally {
             TransactionSynchronizationManager.clearSynchronization();
         }
+    }
+
+    /** 连续扫描不会反复提交已入队的机审单，资源饱和时跳过扫描。 */
+    @Test
+    void boundedMachineReview() {
+        var coordinator = new MediaReviewCoordinator();
+        var mapper = mock(MediaReviewRecordMapper.class);
+        var queue = new java.util.ArrayDeque<Runnable>();
+        ReflectionTestUtils.setField(coordinator, "reviews", mapper);
+        ReflectionTestUtils.setField(coordinator, "machine", mock(MachineReviewWorker.class));
+        ReflectionTestUtils.setField(coordinator, "worker", (TaskExecutor) queue::add);
+        var ids = java.util.stream.LongStream.rangeClosed(1, 21).boxed().toList();
+        coordinator.submitAfterCommit(ids);
+        coordinator.retryDue();
+        verifyNoInteractions(mapper);
+        assertEquals(20, queue.size());
+        queue.removeFirst().run();
+        coordinator.retryDue();
+        verify(mapper).due(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(1));
+        coordinator.submitAfterCommit(List.of(1L));
+        assertEquals(20, queue.size());
     }
 
     /** 模拟人工先完成、旧租约返回以及当前领取成功。 */
@@ -195,8 +260,8 @@ class MediaReviewConcurrencyTest {
     void onlyCurrentPendingReviewMayRejectResource() {
         MediaReviewRecordMapper mapper = mock(MediaReviewRecordMapper.class);
         MediaResourceService resources = mock(MediaResourceService.class);
-        var service = new MediaReviewCoordinator(handlers(resources));
-        ReflectionTestUtils.setField(service, "reviews", mapper);
+        var outcomes = new MediaReviewOutcomes(handlers(resources));
+        var service = new MachineReviewWorker(mapper, outcomes);
         MediaReviewRecordDO row = new MediaReviewRecordDO();
         row.setId(7L);
         row.setResourceId(8L);

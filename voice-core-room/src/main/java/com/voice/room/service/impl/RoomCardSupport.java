@@ -29,7 +29,7 @@ class RoomCardSupport {
     /** 未通过审核时的默认封面。 */
     private final RoomSettingService settings;
     /** 已确认在房的成员快照。 */
-    private final RoomMemberStore store;
+    private final RoomSnapshots snapshots;
     /** 按用户号批量获取头像。 */
     private final UserAccountMapper accounts;
     /** 复用客户端启用国家列表，后台换图后随国家缓存更新。 */
@@ -37,10 +37,10 @@ class RoomCardSupport {
 
     /** 列表读取不依赖进房会话，也不触发房间权限回填。 */
     RoomCardSupport(MediaResourceService resources, RoomSettingService settings,
-                    RoomMemberStore store, UserAccountMapper accounts, CountryService countries) {
+                    RoomSnapshots snapshots, UserAccountMapper accounts, CountryService countries) {
         this.resources = resources;
         this.settings = settings;
-        this.store = store;
+        this.snapshots = snapshots;
         this.accounts = accounts;
         this.countries = countries;
     }
@@ -51,7 +51,7 @@ class RoomCardSupport {
             return List.of();
         }
         List<String> roomNos = rows.stream().map(RoomInfoDO::getRoomNo).distinct().toList();
-        Map<String, RoomOnlinePreview> previews = store.previews(roomNos).stream()
+        Map<String, RoomOnlinePreview> previews = snapshots.previews(roomNos).stream()
                 .collect(Collectors.toMap(RoomOnlinePreview::roomNo, Function.identity()));
         return list(rows, previews);
     }

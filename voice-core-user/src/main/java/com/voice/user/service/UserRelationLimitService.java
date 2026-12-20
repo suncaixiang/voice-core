@@ -10,4 +10,7 @@ import com.voice.user.model.RelationLimits;
 public interface UserRelationLimitService {
     /** 单次业务操作复用同一份关注和好友上限。 */
     RelationLimits current();
+
+    /** 新增关注在已有互斥范围内使用数据库的真实配置。 */
+    RelationLimits forFollow();
 }

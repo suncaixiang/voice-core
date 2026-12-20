@@ -1,5 +1,6 @@
 package com.voice.config.service.impl;
 
+import com.voice.config.model.ConfigChange;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.voice.common.api.OffsetPage;
 import com.voice.common.api.PageQuery;
@@ -74,8 +75,12 @@ public class CountryServiceImpl implements CountryService {
      * 修改一个国家，并清掉启用列表缓存。
      */
     @Override
-    public void update(long id, CountryCommand command) {
-        CountryDO current = require(id);
+    @org.springframework.transaction.annotation.Transactional(transactionManager = "userTransactionManager")
+    public ConfigChange<CountryCommand> update(long id, CountryCommand command) {
+        CountryDO current = countries.lockById(id);
+        if (current == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "国家不存在");
+        }
         CountryDO row = normalize(command, false);
         row.setId(id);
         // 编辑没传旗帜时保留原图，新建则在校验里拒绝空图。
@@ -89,6 +94,7 @@ public class CountryServiceImpl implements CountryService {
             throw conflict(ex);
         }
         cache.clear();
+        return new ConfigChange<>(current.clone(CountryCommand.class), row.clone(CountryCommand.class));
     }
 
     /**

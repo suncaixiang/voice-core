@@ -1,5 +1,6 @@
 package com.voice.config.service.impl;
 
+import com.voice.config.model.ConfigChange;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.voice.common.api.OffsetPage;
 import com.voice.common.api.PageQuery;
@@ -72,13 +73,18 @@ public class BannerServiceImpl implements BannerService {
      * 修改一条 Banner。图片或跳转目标为空时保留原值。
      */
     @Override
-    public void update(long id, BannerCommand command) {
-        BannerDO current = require(id);
+    @org.springframework.transaction.annotation.Transactional(transactionManager = "userTransactionManager")
+    public ConfigChange<BannerCommand> update(long id, BannerCommand command) {
+        BannerDO current = banners.lockById(id);
+        if (current == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "Banner不存在");
+        }
         BannerRules.keepOmitted(command, current);
         BannerDO row = BannerRules.normalize(command, users);
         row.setId(id);
         banners.update(row);
         evict(current.getPlacement(), row.getPlacement());
+        return new ConfigChange<>(current.clone(BannerCommand.class), row.clone(BannerCommand.class));
     }
 
     /**

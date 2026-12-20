@@ -20,6 +20,13 @@ import java.util.List;
  */
 @Mapper
 public interface SensitiveWordMapper {
+    /** 普通读取与写入前的锁定读取共用完整字段。 */
+    String DETAIL = """
+            SELECT id, word_type, word, created, modified
+            FROM sensitive_word
+            WHERE id = #{id}
+            """;
+
     /**
      * 读出全部屏蔽词。阿语和英语一起返回，匹配时不看 word_type。
      *
@@ -50,12 +57,12 @@ public interface SensitiveWordMapper {
      * @param id 主键
      * @return 屏蔽词，不存在时为空
      */
-    @Select("""
-            SELECT id, word_type, word, created, modified
-            FROM sensitive_word
-            WHERE id = #{id}
-            """)
+    @Select(DETAIL)
     SensitiveWordDO getById(long id);
+
+    /** 按配置主键取得最新值，锁保持到修改与审计快照生成结束。 */
+    @Select(DETAIL + " FOR UPDATE")
+    SensitiveWordDO lockById(long id);
 
     /**
      * 同一类型下相同的词有多少条。excludeId 用于编辑时排除自己。

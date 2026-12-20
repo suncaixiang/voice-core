@@ -31,7 +31,7 @@ public class RoomInfoDO extends AbstractObject {
     private String coverKey;
     /** 简介。 */
     private String introduction;
-    /** 公告。第一版不写。 */
+    /** 房间公告。 */
     private String announcement;
     /** 背景图对象键。从图库抄来。 */
     private String backgroundKey;

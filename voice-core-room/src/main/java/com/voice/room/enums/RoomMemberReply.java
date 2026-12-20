@@ -21,6 +21,11 @@ public enum RoomMemberReply {
     /** 无业务数据的成功。 */
     OK("ok");
 
+    /** 固定准入拒绝码，密码错误另外解析剩余次数。 */
+    private static final java.util.Map<String, ErrorCode> REFUSALS = java.util.Map.of(
+            "blacklisted", ErrorCode.ROOM_BLACKLISTED, DENIED.code, ErrorCode.ROOM_PERMISSION_DENIED,
+            CLOSED.code, ErrorCode.NOT_FOUND);
+
     /** 脚本返回的原文。 */
     private final String code;
 
@@ -37,15 +42,13 @@ public enum RoomMemberReply {
 
     /** 将脚本协议的准入、关闭和缓存缺失映射到稳定业务码。 */
     public static String checked(String result) {
-        if (DENIED.matches(result)) {
-            throw new BizException(ErrorCode.ROOM_PERMISSION_DENIED);
-        }
-        if (CLOSED.matches(result)) {
-            throw new BizException(ErrorCode.NOT_FOUND);
-        }
-        // busy 表示管理员缓存还没回填完，客户端可重试。
-        if (BUSY.matches(result) || result == null) {
+        // 空结果或缓存未就绪时，均不允许继续入房。
+        if (result == null || BUSY.matches(result)) {
             throw new BizException(ErrorCode.BUSY);
+        }
+        ErrorCode failure = REFUSALS.get(result);
+        if (failure != null) {
+            throw new BizException(failure);
         }
         return checkPasswordResult(result);
     }

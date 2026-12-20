@@ -8,7 +8,7 @@ import jakarta.annotation.Resource;
 import org.springframework.stereotype.Service;
 
 /**
- * 从用户设置缓存读上限。不在事务里打外部 HTTP。
+ * 展示读取缓存，实际新增关注直接读取库内上限。
  *
  * @author scx
  */
@@ -26,17 +26,19 @@ public class UserRelationLimitServiceImpl implements UserRelationLimitService {
     /** 一次读取，避免互关双方使用不同版本的上限。 */
     @Override
     public RelationLimits current() {
-        UserSettingDO row = cached();
-        return new RelationLimits(positive(row.getFollowingLimit(), DEFAULT_FOLLOWING),
-                positive(row.getFriendLimit(), DEFAULT_FRIEND));
+        return limits(settings.cached());
     }
 
-    /**
-     * 读缓存里的整份设置。没有这一行时按缺省上限。
-     */
-    private UserSettingDO cached() {
-        UserSettingDO row = settings.cached();
-        return row == null ? new UserSettingDO() : row;
+    @Override
+    public RelationLimits forFollow() {
+        return limits(settings.get());
+    }
+
+    /** 双方共享本次读到的上限，空值沿用原有缺省规则。 */
+    private static RelationLimits limits(UserSettingDO setting) {
+        UserSettingDO row = setting == null ? new UserSettingDO() : setting;
+        return new RelationLimits(positive(row.getFollowingLimit(), DEFAULT_FOLLOWING),
+                positive(row.getFriendLimit(), DEFAULT_FRIEND));
     }
 
     /**

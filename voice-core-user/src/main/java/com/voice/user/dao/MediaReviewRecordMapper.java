@@ -20,18 +20,35 @@ import org.apache.ibatis.annotations.Select;
  */
 @Mapper
 public interface MediaReviewRecordMapper extends BaseMapper<MediaReviewRecordDO> {
+    /** 资源回写与人工结论同一事务，机器初审时审核人为空。 */
+    @Select("SELECT human_reviewer_id FROM media_review_record WHERE resource_id=#{resourceId} ORDER BY id DESC LIMIT 1")
+    Long reviewer(long resourceId);
+
     /** 人工列表与实际决策接受同一组机审状态，避免列表可见却无法提交。 */
     String MACHINE_STATES = "('PENDING','PASS','REJECT','UNAVAILABLE')";
 
     /** 租期和失败退避共用下次可领取时间，避免长时间占用数据库连接。 */
     @Select("SELECT id FROM media_review_record WHERE machine_status='PENDING' "
-            + "AND (machine_due IS NULL OR machine_due<=#{now}) ORDER BY machine_due,id LIMIT 50")
-    List<Long> due(@Param("now") LocalDateTime now);
+            + "AND (machine_due IS NULL OR machine_due<=#{now}) ORDER BY machine_due,id LIMIT #{limit}")
+    List<Long> due(@Param("now") LocalDateTime now, @Param("limit") int limit);
 
     /** 提交触发和补偿扫描通过同一个条件更新争抢执行权。 */
     @Update("UPDATE media_review_record SET machine_token=#{token}, machine_due=TIMESTAMPADD(SECOND,90,CAST(#{now} AS DATETIME)) "
             + "WHERE id=#{id} AND machine_status='PENDING' AND (machine_due IS NULL OR machine_due<=#{now})")
     int claim(@Param("id") long id, @Param("token") String token, @Param("now") LocalDateTime now);
+
+    /** 锁齐审核单后按不可变的账号、动态归属排序，避免不同人工批次倒序争用同一组业务对象。 */
+    @Select("""
+            <script>
+            SELECT r.id FROM media_review_record r
+            LEFT JOIN media_change_request c ON c.review_id=r.id
+            LEFT JOIN user_moment_image i ON i.resource_id=r.resource_id
+            WHERE r.id IN
+            <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+            ORDER BY c.user_id, i.moment_id, r.resource_id, r.id
+            </script>
+            """)
+    List<Long> orderByTarget(@Param("ids") java.util.Set<Long> ids);
 
     /** 人工操作及机审写回都必须在事务内读取最新记录。 */
     @Select("SELECT * FROM media_review_record WHERE id=#{id} FOR UPDATE")

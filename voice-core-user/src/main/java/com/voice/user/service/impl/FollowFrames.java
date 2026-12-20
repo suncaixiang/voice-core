@@ -7,6 +7,7 @@ import com.voice.user.enums.RedDotType;
 import com.voice.user.enums.UserRelationStatus;
 import com.voice.user.manager.PushFrames;
 import com.voice.user.model.RedDotSnapshot;
+import com.voice.user.model.OutboxFrame;
 import com.voice.user.service.BizOutboxPublisher;
 import com.voice.user.service.RedDotService;
 
@@ -38,20 +39,18 @@ final class FollowFrames {
         String followingId = target.getUserId();
         List<RedDotSnapshot> fromDots = unreadDots(redDots, followerId, RedDotType.FOLLOWING, becameFriends);
         List<RedDotSnapshot> toDots = unreadDots(redDots, followingId, RedDotType.FOLLOWER, becameFriends);
-        outbox.enqueue(followerId, OutboxFrameType.RED_DOT_CHANGED, PushFrames.redDotChanged(json, fromDots));
-        outbox.enqueue(followingId, OutboxFrameType.RED_DOT_CHANGED, PushFrames.redDotChanged(json, toDots));
-        // 缺 8 位号时仍留下红点帧，关系帧跳过。
-        if (from.getUserId() == null || target.getUserId() == null) {
-            return;
-        }
         UserRelationStatus fromStatus = becameFriends ? UserRelationStatus.FRIEND : UserRelationStatus.FOLLOWING;
         UserRelationStatus toStatus = becameFriends ? UserRelationStatus.FRIEND : UserRelationStatus.FOLLOWED;
-        outbox.enqueue(followerId, OutboxFrameType.USER_RELATION_CHANGED,
-                PushFrames.userRelationChanged(json, target.getUserId(), fromStatus));
-        outbox.enqueue(followingId, OutboxFrameType.USER_RELATION_CHANGED,
-                PushFrames.userRelationChanged(json, from.getUserId(), toStatus));
-        outbox.enqueue(followingId, OutboxFrameType.USER_FOLLOWED,
-                PushFrames.userFollowed(json, from.getUserId(), toStatus));
+        // 关系写入前已锁定双方账号。每个收件人只入队一次，保留各自的帧顺序。
+        outbox.enqueueBatch(followerId, List.of(
+                new OutboxFrame(OutboxFrameType.RED_DOT_CHANGED, PushFrames.redDotChanged(json, fromDots)),
+                new OutboxFrame(OutboxFrameType.USER_RELATION_CHANGED,
+                        PushFrames.userRelationChanged(json, followingId, fromStatus))));
+        outbox.enqueueBatch(followingId, List.of(
+                new OutboxFrame(OutboxFrameType.RED_DOT_CHANGED, PushFrames.redDotChanged(json, toDots)),
+                new OutboxFrame(OutboxFrameType.USER_RELATION_CHANGED,
+                        PushFrames.userRelationChanged(json, followerId, toStatus)),
+                new OutboxFrame(OutboxFrameType.USER_FOLLOWED, PushFrames.userFollowed(json, followerId, toStatus))));
     }
 
     /**

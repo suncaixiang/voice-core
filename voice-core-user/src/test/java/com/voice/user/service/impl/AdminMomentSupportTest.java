@@ -24,8 +24,8 @@ class AdminMomentSupportTest {
         row.setReplyToUserId("00000002");
         row.setParentId(3L);
         row.setDeletedById("7");
-        AdminMomentCommentView admin = AdminMomentSupport.commentView(row, Map.of(), Map.of());
-        var app = new MomentViewSupport().commentView(row, Map.of(), Map.of());
+        AdminMomentCommentView admin = AdminMomentSupport.commentView(row, Map.of());
+        var app = MomentViewAssembler.commentView(row, Map.of());
         assertNull(admin.getUserId());
         assertNull(admin.getReplyToUserId());
         assertNull(app.getUserId());
@@ -47,7 +47,7 @@ class AdminMomentSupportTest {
         author.setUserId("64517631");
         author.setNickname("Guest");
         author.setAvatarKey("avatar/should-not-appear");
-        AdminMomentCommentView view = AdminMomentSupport.commentView(row, Map.of("64517631", author), Map.of());
+        AdminMomentCommentView view = AdminMomentSupport.commentView(row, Map.of("64517631", author));
         assertEquals("64517631", view.getUserId());
         assertEquals("Guest", view.getNickname());
         assertEquals("hello", view.getContent());

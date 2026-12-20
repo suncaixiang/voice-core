@@ -1,7 +1,6 @@
 package com.voice.room.service.impl;
 
 import com.voice.room.enums.RoomRole;
-import com.voice.room.model.RoomMemberListView;
 import com.voice.room.model.RoomMemberView;
 import com.voice.user.dao.UserAccountMapper;
 import com.voice.user.dataobject.UserAccountDO;
@@ -27,16 +26,15 @@ class RoomMemberProfiles {
     /**
      * 仅批量查本页账号，保留脚本返回的顺序和同一时刻的版本。
      */
-    RoomMemberListView load(RoomMemberListView page) {
-        List<String> ids = page.list().stream().map(RoomMemberView::userId).toList();
+    List<RoomMemberView> load(List<RoomMemberView> page) {
+        List<String> ids = page.stream().map(RoomMemberView::userId).toList();
         if (ids.isEmpty()) {
             return page;
         }
-        Map<String, UserAccountDO> users = accounts.listByUserIds(ids).stream()
+        Map<String, UserAccountDO> users = accounts.listMemberProfiles(ids).stream()
                 .collect(Collectors.toMap(UserAccountDO::getUserId, Function.identity(), (left, right) -> left));
         // 批量查询不保证返回顺序，按 Redis 快照匹配资料，保留身份和进房顺序。
-        List<RoomMemberView> rows = page.list().stream().map(row -> profile(row, users.get(row.userId()))).toList();
-        return new RoomMemberListView(page.total(), page.version(), rows);
+        return page.stream().map(row -> profile(row, users.get(row.userId()))).toList();
     }
 
     /**

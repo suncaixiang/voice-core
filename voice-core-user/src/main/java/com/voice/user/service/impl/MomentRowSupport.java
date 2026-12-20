@@ -61,8 +61,8 @@ public class MomentRowSupport {
      *
      * @author scx
      */
-    record CommentRows(List<UserMomentCommentDO> rows, Map<String, UserAccountDO> authors,
-                       Map<String, UserAccountDO> replyTo, long total, int page, int size) {
+    record CommentRows(List<UserMomentCommentDO> rows, Map<String, UserAccountDO> people,
+                       long total, int page, int size) {
     }
 
     /**
@@ -101,11 +101,9 @@ public class MomentRowSupport {
     CommentRows wrapComments(List<UserMomentCommentDO> commentRows) {
         // 这一页没有评论时不必再查评论人和被回复人。
         if (commentRows.isEmpty()) {
-            return new CommentRows(List.of(), Map.of(), Map.of(), 0, 0, 0);
+            return new CommentRows(List.of(), Map.of(), 0, 0, 0);
         }
-        return new CommentRows(commentRows,
-                accountsByUserId(commentRows.stream().map(UserMomentCommentDO::getUserId).toList()),
-                replyAccounts(commentRows), 0, 0, commentRows.size());
+        return commentRows(commentRows, 0, 0, commentRows.size());
     }
 
     /**
@@ -118,10 +116,9 @@ public class MomentRowSupport {
         List<UserMomentCommentDO> rows = result.getRecords();
         // 这一页没有评论时不必再查评论人和被回复人。
         if (rows.isEmpty()) {
-            return new CommentRows(List.of(), Map.of(), Map.of(), result.getTotal(), pageNo, pageSize);
+            return new CommentRows(List.of(), Map.of(), result.getTotal(), pageNo, pageSize);
         }
-        return new CommentRows(rows, accountsByUserId(rows.stream().map(UserMomentCommentDO::getUserId).toList()),
-                replyAccounts(rows), result.getTotal(), pageNo, pageSize);
+        return commentRows(rows, result.getTotal(), pageNo, pageSize);
     }
 
     /**
@@ -150,18 +147,15 @@ public class MomentRowSupport {
         return items;
     }
 
-    /**
-     * 被回复用户。一级评论没有这个人。
-     */
-    Map<String, UserAccountDO> replyAccounts(List<UserMomentCommentDO> rows) {
-        List<String> ids = new ArrayList<>();
+    /** 评论人和回复目标共用本页展示资料，避免两次读取同一用户。 */
+    private CommentRows commentRows(List<UserMomentCommentDO> rows, long total, int page, int size) {
+        List<String> ids = new ArrayList<>(rows.size() * 2);
         for (UserMomentCommentDO row : rows) {
-            // 一级评论没有被回复者，空号不必去查账号。
-            if (row.getReplyToUserId() != null && !row.getReplyToUserId().isBlank()) {
-                ids.add(row.getReplyToUserId());
-            }
+            ids.add(row.getUserId());
+            ids.add(row.getReplyToUserId());
         }
-        return accountsByUserId(ids);
+        var people = accountsByUserId(ids);
+        return new CommentRows(rows, people, total, page, size);
     }
 
     /**
@@ -180,7 +174,7 @@ public class MomentRowSupport {
             return Map.of();
         }
         Map<String, UserAccountDO> result = new ConcurrentHashMap<>();
-        for (UserAccountDO account : accounts.listByUserIds(List.copyOf(unique))) {
+        for (UserAccountDO account : accounts.listMomentProfiles(List.copyOf(unique))) {
             // 没有展示号的行无法放进按用户号索引的结果。
             if (account.getUserId() != null) {
                 result.put(account.getUserId(), account);

@@ -7,7 +7,6 @@ import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
-import java.time.LocalDateTime;
 import java.util.List;
 
 /**
@@ -25,6 +24,15 @@ public interface UserMomentImageMapper extends BaseMapper<UserMomentImageDO> {
      */
     @Select("SELECT * FROM user_moment_image WHERE resource_id = #{resourceId} LIMIT 1")
     UserMomentImageDO findByResourceId(@Param("resourceId") long resourceId);
+
+    /** 发布前批量检查绑定。真正的占用由条件更新和资源唯一键负责。 */
+    @Select("""
+            <script>
+            SELECT resource_id FROM user_moment_image WHERE resource_id IN
+            <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+            </script>
+            """)
+    List<Long> boundResources(@Param("ids") List<Long> ids);
 
     /** 锁定读取当前结论，避免事务快照遗漏刚提交的其他图片审核。 */
     @Select("SELECT status FROM user_moment_image WHERE moment_id = #{momentId} FOR UPDATE")
@@ -60,11 +68,9 @@ public interface UserMomentImageMapper extends BaseMapper<UserMomentImageDO> {
      *
      * @param resourceId 图片资源主键
      * @param status     PASSED 或 REJECTED
-     * @param modified   更新时间
      * @return 更新行数
      */
-    @Update("UPDATE user_moment_image SET status = #{status}, modified = #{modified} "
+    @Update("UPDATE user_moment_image SET status = #{status} "
             + "WHERE resource_id = #{resourceId} AND status <> #{status}")
-    int completeByResourceId(@Param("resourceId") long resourceId, @Param("status") String status,
-                             @Param("modified") LocalDateTime modified);
+    int completeByResourceId(@Param("resourceId") long resourceId, @Param("status") String status);
 }

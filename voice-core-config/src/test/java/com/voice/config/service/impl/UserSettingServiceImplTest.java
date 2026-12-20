@@ -41,7 +41,7 @@ class UserSettingServiceImplTest {
     void prepare() {
         ReflectionTestUtils.setField(service, "settings", settings);
         ReflectionTestUtils.setField(service, "cache", cache);
-        when(settings.getSingleton()).thenReturn(new UserSettingDO());
+        when(settings.lockSingleton()).thenReturn(new UserSettingDO());
     }
 
     /** 任一默认图缺失或只有空白都应拒绝整次保存。 */

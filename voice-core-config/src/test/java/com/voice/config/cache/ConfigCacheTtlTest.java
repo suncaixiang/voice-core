@@ -199,7 +199,7 @@ class ConfigCacheTtlTest {
     void sensitiveWordCacheWritesWithTtlAndClearDeletes() {
         SensitiveWordMapper mapper = mock(SensitiveWordMapper.class);
         when(mapper.listWords()).thenReturn(List.of("词", "测试", "词", " "));
-        when(bucket.get()).thenReturn(null, List.of());
+        when(bucket.get()).thenReturn(null, null, List.of());
         SensitiveWordCache words = bind(new SensitiveWordCache(), "words", mapper);
         assertEquals(List.of("测试", "词"), words.words());
         assertEquals(List.of(), words.words());
@@ -225,5 +225,27 @@ class ConfigCacheTtlTest {
         verify(redis).getBucket(eq(key), any(TypedJsonJacksonCodec.class));
         verify(bucket).set(value, TEN_MINUTES);
         verify(keys).delete(key);
+    }
+
+    /** 版本提升失败可重试，清理旧桶失败不得再次推进版本。 */
+    @Test
+    void retriesVersionButNotCleanup() {
+        when(version.getAndIncrement()).thenThrow(new RedisException("offline")).thenReturn(2L);
+        when(keys.delete("k:v2")).thenThrow(new RedisException("offline"));
+        cache.clear("k");
+        verify(keys, org.mockito.Mockito.timeout(4000)).delete("k:v2");
+        verify(version, times(2)).getAndIncrement();
+    }
+
+    /** 已开事务的未命中只能读本事务，不能污染新的公共缓存。 */
+    @Test
+    void transactionMissDoesNotPublishSnapshot() {
+        TransactionSynchronizationManager.setActualTransactionActive(true);
+        try {
+            assertEquals("own", cache.getOrLoad("k", String.class, () -> "own"));
+            verify(bucket, never()).set(any(), any(Duration.class));
+        } finally {
+            TransactionSynchronizationManager.setActualTransactionActive(false);
+        }
     }
 }

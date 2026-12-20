@@ -13,6 +13,8 @@ public class MomentQuery {
     private String userId;
     /** 当前登录账号。匿名为空，不返回已赞。 */
     private String viewerUserId;
+    /** 服务端认证的状态，只用于展示关注按钮。 */
+    private String viewerStatus;
     /** 上一页游标。首页为空。 */
     private String cursor;
     /** 每页条数。缺省 20，最大 50。 */

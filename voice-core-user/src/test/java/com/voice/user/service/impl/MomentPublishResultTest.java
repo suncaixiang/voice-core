@@ -53,9 +53,9 @@ class MomentPublishResultTest {
         var image = new UserMomentImageDO();
         image.setMomentId(7L);
         when(images.findByResourceId(9L)).thenReturn(image);
-        when(moments.lockForReview(7L)).thenReturn(row);
-        when(images.completeByResourceId(eq(9L), any(), any())).thenReturn(1);
-        when(moments.updateReviewStatus(eq(7L), any(), any())).thenReturn(1);
+        when(moments.lockForUpdate(7L)).thenReturn(row);
+        when(images.completeByResourceId(eq(9L), any())).thenReturn(1);
+        when(moments.updateReviewStatus(eq(7L), any())).thenReturn(1);
         when(images.lockReviewStatuses(7L)).thenReturn(List.of("REJECTED", "REJECTED"));
     }
 
@@ -63,7 +63,7 @@ class MomentPublishResultTest {
     @Test
     void rejectsOnlyImages() {
         reviews.onImageReviewed(9L, false);
-        verify(moments).updateReviewStatus(eq(7L), eq("FAILED"), any());
+        verify(moments).updateReviewStatus(eq(7L), eq("FAILED"));
         verify(outbox).enqueue("01234567", OutboxFrameType.MOMENT_PUBLISH_RESULT,
                 """
                 {"type":"moment_publish_result","data":{"momentId":7,"status":"FAILED"}}""");
@@ -74,7 +74,7 @@ class MomentPublishResultTest {
     void retainsText() {
         row.setContent("正文");
         reviews.onImageReviewed(9L, false);
-        verify(moments).updateReviewStatus(eq(7L), eq("COMPLETED"), any());
+        verify(moments).updateReviewStatus(eq(7L), eq("COMPLETED"));
     }
 
     /** 改判通过一张即可恢复。 */
@@ -83,7 +83,7 @@ class MomentPublishResultTest {
         row.setStatus("FAILED");
         when(images.lockReviewStatuses(7L)).thenReturn(List.of("PASSED", "REJECTED"));
         reviews.onImageReviewed(9L, true);
-        verify(moments).updateReviewStatus(eq(7L), eq("COMPLETED"), any());
+        verify(moments).updateReviewStatus(eq(7L), eq("COMPLETED"));
     }
 
     /** 未审完、已删除、结论未变化都不推送。 */
@@ -105,8 +105,8 @@ class MomentPublishResultTest {
         var service = new MomentServiceImpl();
         ReflectionTestUtils.setField(service, "moments", moments);
         when(moments.selectById(7L)).thenReturn(row);
-        assertThrows(BizException.class, () -> service.get(7L, "87654321"));
+        assertThrows(BizException.class, () -> service.get(7L, "87654321", "NORMAL"));
         row.setStatus("FAILED");
-        assertThrows(BizException.class, () -> service.get(7L, "01234567"));
+        assertThrows(BizException.class, () -> service.get(7L, "01234567", "NORMAL"));
     }
 }

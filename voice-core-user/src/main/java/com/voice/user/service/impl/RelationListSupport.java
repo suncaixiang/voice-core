@@ -1,8 +1,8 @@
 package com.voice.user.service.impl;
 
 import com.voice.user.dao.UserAccountMapper;
-import com.voice.user.dataobject.UserAccountDO;
 import com.voice.user.dao.UserFollowMapper;
+import com.voice.user.dataobject.UserAccountDO;
 import com.voice.user.dataobject.UserFollowDO;
 import com.voice.user.enums.AccountStatus;
 import com.voice.user.enums.UserRelationStatus;
@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 
 /**
  * 名单组装。账号、关系和边一次查出，不循环查库。
@@ -99,20 +100,20 @@ public class RelationListSupport {
      *
      * @param userId          本人 8 位用户号
      * @param rows            本页关注边
-     * @param peerIsFollowing true 时对方是我关注的人
+     * @param peerIdOf 从本页关系中提取对方用户号
      * @return 名单项
      */
-    List<RelationMember> members(String userId, List<UserFollowDO> rows, boolean peerIsFollowing) {
+    List<RelationMember> members(String userId, List<UserFollowDO> rows, Function<UserFollowDO, String> peerIdOf) {
         List<String> peerIds = new ArrayList<>(rows.size());
         for (UserFollowDO row : rows) {
             // 关注列表的对方是被关注人，粉丝列表的对方是关注人。
-            peerIds.add(peerIsFollowing ? row.getFollowingId() : row.getFollowerId());
+            peerIds.add(peerIdOf.apply(row));
         }
         Map<String, UserAccountDO> byUserId = accountsByUserId(peerIds);
         Map<String, UserRelationStatus> statuses = relations(userId, peerIds);
         List<RelationMember> items = new ArrayList<>(rows.size());
         for (UserFollowDO row : rows) {
-            String peerId = peerIsFollowing ? row.getFollowingId() : row.getFollowerId();
+            String peerId = peerIdOf.apply(row);
             UserAccountDO account = byUserId.get(peerId);
             // 边还在但账号已经不在时，名单里不留空用户。
             if (account == null) {

@@ -58,7 +58,7 @@ class RoomFollowServiceImplTest {
     private final RoomFollowMapper follows = mock(RoomFollowMapper.class);
     private final RoomInfoMapper rooms = mock(RoomInfoMapper.class);
     /** 模拟本页房间的已确认人数和头像候选。 */
-    private final RoomMemberStore store = mock(RoomMemberStore.class);
+    private final RoomSnapshots snapshots = mock(RoomSnapshots.class);
     private final UserAccountMapper accounts = mock(UserAccountMapper.class);
     /** 模拟后台默认封面。 */
     private final RoomSettingService settings = mock(RoomSettingService.class);
@@ -74,9 +74,9 @@ class RoomFollowServiceImplTest {
         ReflectionTestUtils.setField(service, "follows", follows);
         ReflectionTestUtils.setField(service, "rooms", rooms);
         when(settings.cached()).thenReturn(defaults);
-        ReflectionTestUtils.setField(service, "cards", new RoomCardSupport(resources, settings, store, accounts, countries));
+        ReflectionTestUtils.setField(service, "cards", new RoomCardSupport(resources, settings, snapshots, accounts, countries));
         ReflectionTestUtils.setField(service, "accounts", accounts);
-        when(store.previews(List.of("4829173"))).thenReturn(List.of(
+        when(snapshots.previews(List.of("4829173"))).thenReturn(List.of(
                 new RoomOnlinePreview("4829173", 4, List.of("11223344"))));
         when(accounts.getByUserId("37261948")).thenReturn(account(AccountType.REGULAR, AccountStatus.NORMAL));
         when(rooms.getByRoomNo("4829173")).thenReturn(room(RoomStatus.ACTIVE));
@@ -207,7 +207,7 @@ class RoomFollowServiceImplTest {
         // 候选账号查不到时只省略头像，关注游标和人数保持不变。
         assertEquals(4, page.items().getFirst().getOnlineCount());
         assertEquals(List.of(), page.items().getFirst().getOnlineAvatarKeys());
-        verify(store).previews(List.of("4829173"));
+        verify(snapshots).previews(List.of("4829173"));
         CursorCodec.Cursor cursor = CursorCodec.decode(page.nextCursor());
         assertEquals(101L, cursor.id());
         assertEquals(LocalDateTime.of(2026, 12, 14, 12, 0), cursor.time());

@@ -1,5 +1,6 @@
 package com.voice.config.service.impl;
 
+import com.voice.config.model.ConfigChange;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.voice.common.api.OffsetPage;
 import com.voice.common.api.PageQuery;
@@ -45,7 +46,14 @@ public class SensitiveWordServiceImpl implements SensitiveWordService {
         if (text == null || text.isEmpty()) {
             return text;
         }
-        return SensitiveText.mask(text, cache.words());
+        return masker().apply(text);
+    }
+
+    /** 在调用时取得词表，避免逐字段读取 Redis。 */
+    @Override
+    public java.util.function.UnaryOperator<String> masker() {
+        var snapshot = cache.words();
+        return text -> SensitiveText.mask(text, snapshot);
     }
 
     /**
@@ -92,8 +100,12 @@ public class SensitiveWordServiceImpl implements SensitiveWordService {
      * 修改一条，并清掉匹配缓存。
      */
     @Override
-    public void update(long id, SensitiveWordCommand command) {
-        require(id);
+    @org.springframework.transaction.annotation.Transactional(transactionManager = "userTransactionManager")
+    public ConfigChange<SensitiveWordCommand> update(long id, SensitiveWordCommand command) {
+        SensitiveWordDO current = words.lockById(id);
+        if (current == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "屏蔽词不存在");
+        }
         SensitiveWordDO row = normalize(command);
         row.setId(id);
         ensureUnique(row);
@@ -107,19 +119,21 @@ public class SensitiveWordServiceImpl implements SensitiveWordService {
             throw new BizException(ErrorCode.CONFLICT, "屏蔽词已存在");
         }
         cache.clear();
+        return new ConfigChange<>(current.clone(SensitiveWordCommand.class), row.clone(SensitiveWordCommand.class));
     }
 
     /**
      * 删除一条，并清掉匹配缓存。
      */
     @Override
-    public void delete(long id) {
-        require(id);
-        // 并发已删时再删会报成功并清缓存，这里改成不存在。
-        if (words.deleteById(id) == 0) {
+    @org.springframework.transaction.annotation.Transactional(transactionManager = "userTransactionManager")
+    public SensitiveWordCommand delete(long id) {
+        SensitiveWordDO current = words.lockById(id);
+        if (current == null || words.deleteById(id) == 0) {
             throw new BizException(ErrorCode.NOT_FOUND, "屏蔽词不存在");
         }
         cache.clear();
+        return current.clone(SensitiveWordCommand.class);
     }
 
     private SensitiveWordDO require(long id) {

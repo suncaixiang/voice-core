@@ -79,57 +79,39 @@ public interface UserMomentMapper extends BaseMapper<UserMomentDO> {
     List<UserMomentDO> listProfile(@Param("userId") String userId, @Param("owner") boolean owner,
                                     @Param("id") Long id, @Param("limit") int limit);
 
-    /**
-     * 点赞成功后加一。
-     *
-     * @param id       动态主键
-     * @param modified 更新时间
-     * @return 更新行数
-     */
-    @Update("UPDATE user_moment SET like_count = like_count + 1, modified = #{modified} WHERE id = #{id}")
-    int incrementLikeCount(@Param("id") long id, @Param("modified") LocalDateTime modified);
+    /** 点赞记录与计数一起提交，动态已不可见时由调用方回滚。 */
+    @Update("UPDATE user_moment SET like_count=like_count+1 WHERE id=#{id} AND status='COMPLETED'")
+    int incrementLikeCount(@Param("id") long id);
 
-    /**
-     * 取消点赞后减一，下限为 0。
-     *
-     * @param id       动态主键
-     * @param modified 更新时间
-     * @return 更新行数
-     */
-    @Update("UPDATE user_moment SET like_count = like_count - 1, modified = #{modified} "
-            + "WHERE id = #{id} AND like_count > 0")
-    int decrementLikeCount(@Param("id") long id, @Param("modified") LocalDateTime modified);
+    /** 仅撤销有效动态的已有点赞。 */
+    @Update("UPDATE user_moment SET like_count=like_count-1 WHERE id=#{id} AND status='COMPLETED' AND like_count>0")
+    int decrementLikeCount(@Param("id") long id);
 
-    /**
-     * 新增一条未删除的一级评论后加计数。回复不加。
-     *
-     * @param id       动态主键
-     * @param delta    增加的一级评论条数
-     * @param modified 更新时间
-     * @return 更新行数
-     */
-    @Update("UPDATE user_moment SET comment_count = comment_count + #{delta}, modified = #{modified} WHERE id = #{id}")
-    int incrementCommentCount(@Param("id") long id, @Param("delta") int delta, @Param("modified") LocalDateTime modified);
+    /** 写一级评论前已持有动态写锁。 */
+    @Update("UPDATE user_moment SET comment_count=comment_count+1 WHERE id=#{id} AND status='COMPLETED'")
+    int incrementCommentCount(@Param("id") long id);
 
-    /**
-     * 软删一级评论后扣减条数，下限为 0。回复被删不走这里。
-     *
-     * @param id       动态主键
-     * @param delta    本次新删的一级评论条数
-     * @param modified 更新时间
-     * @return 更新行数
-     */
-    @Update("UPDATE user_moment SET comment_count = IF(comment_count >= #{delta}, comment_count - #{delta}, 0), "
-            + "modified = #{modified} WHERE id = #{id}")
-    int decrementCommentCount(@Param("id") long id, @Param("delta") int delta, @Param("modified") LocalDateTime modified);
+    /** 删除根评论成功后只减一次。 */
+    @Update("UPDATE user_moment SET comment_count=comment_count-1 WHERE id=#{id} AND comment_count>0")
+    int decrementCommentCount(@Param("id") long id);
 
-    /** 审核时按动态主键串行处理多张图片的结论。 */
-    @Select("SELECT * FROM user_moment WHERE id = #{id} FOR UPDATE")
-    UserMomentDO lockForReview(@Param("id") long id);
+    /** 回复只依赖动态仍可见，共享锁允许不同评论同时回复。 */
+    @Select("SELECT * FROM user_moment WHERE id=#{id} FOR SHARE")
+    UserMomentDO share(@Param("id") long id);
+
+    /** 更新计数或图片结论前直接取得动态写锁。 */
+    @Select("SELECT * FROM user_moment WHERE id=#{id} FOR UPDATE")
+    UserMomentDO lockForUpdate(@Param("id") long id);
+
+    /** 只记录首次删除，不回写旧计数及审核状态。 */
+    @Update("""
+            UPDATE user_moment SET status='DELETED', deleted_at=#{time}, deleted_by_type=#{type}, deleted_by_id=#{operator}
+            WHERE id=#{id} AND status!='DELETED'
+            """)
+    int markDeleted(@Param("id") long id, @Param("time") LocalDateTime time,
+                    @Param("type") String type, @Param("operator") String operator);
 
     /** 仅变更仍有效的动态，防止迟到的审核覆盖删除。 */
-    @Update("UPDATE user_moment SET status = #{status}, modified = #{modified} "
-            + "WHERE id = #{id} AND status != 'DELETED'")
-    int updateReviewStatus(@Param("id") long id, @Param("status") String status,
-                           @Param("modified") LocalDateTime modified);
+    @Update("UPDATE user_moment SET status=#{status} WHERE id=#{id} AND status!='DELETED'")
+    int updateReviewStatus(@Param("id") long id, @Param("status") String status);
 }

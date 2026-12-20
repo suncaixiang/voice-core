@@ -49,15 +49,15 @@ public interface RoomInfoMapper extends BaseMapper<RoomInfoDO> {
     @Select("SELECT room_no FROM room_info WHERE close_pending=1 AND close_retry_at<=#{now} ORDER BY close_retry_at LIMIT 50")
     List<String> pendingClosures(@Param("now") LocalDateTime now);
 
-    /** 提交回调中独立领取任务，实例中断后到期重试。 */
+    /** 工作线程和扫描任务独立领取，实例中断后到期重试。 */
     @Transactional(transactionManager = "userTransactionManager", propagation = Propagation.REQUIRES_NEW)
-    @Update("UPDATE room_info SET close_retry_at=TIMESTAMPADD(SECOND,30,#{now}), modified=modified "
+    @Update("UPDATE room_info SET close_retry_at=TIMESTAMPADD(SECOND,30,#{now}) "
             + "WHERE room_no=#{roomNo} AND close_pending=1 AND close_retry_at<=#{now}")
     int claimClose(@Param("roomNo") String roomNo, @Param("now") LocalDateTime now);
 
     /** 仅在 Redis 幂等关闭成功后完成任务。 */
     @Transactional(transactionManager = "userTransactionManager", propagation = Propagation.REQUIRES_NEW)
-    @Update("UPDATE room_info SET close_pending=0, close_retry_at=NULL, modified=modified WHERE room_no=#{roomNo} AND close_pending=1")
+    @Update("UPDATE room_info SET close_pending=0, close_retry_at=NULL WHERE room_no=#{roomNo} AND close_pending=1")
     int finishClose(@Param("roomNo") String roomNo);
 
     /**
@@ -75,7 +75,7 @@ public interface RoomInfoMapper extends BaseMapper<RoomInfoDO> {
      * @param ownerUserId 房主 8 位用户号
      * @return 数量
      */
-    @Select("SELECT COUNT(*) FROM room_info WHERE owner_user_id = #{ownerUserId}")
+    @Select("SELECT COUNT(*) FROM room_info WHERE owner_user_id = #{ownerUserId} FOR UPDATE")
     int countByOwner(@Param("ownerUserId") String ownerUserId);
 
     /**
@@ -84,7 +84,7 @@ public interface RoomInfoMapper extends BaseMapper<RoomInfoDO> {
      * @param ownerUserId 房主 8 位用户号
      * @return 数量
      */
-    @Select("SELECT COUNT(*) FROM room_info WHERE owner_user_id = #{ownerUserId} AND status = 'ACTIVE'")
+    @Select("SELECT COUNT(*) FROM room_info WHERE owner_user_id = #{ownerUserId} AND status = 'ACTIVE' FOR UPDATE")
     int countActiveByOwner(@Param("ownerUserId") String ownerUserId);
 
     /**
@@ -97,16 +97,14 @@ public interface RoomInfoMapper extends BaseMapper<RoomInfoDO> {
     RoomInfoDO getByRoomNo(@Param("roomNo") String roomNo);
 
     /**
-     * 房主改国家后，同步其下所有房间。
+     * 房主改国家后，只同步已锁定的有效房间。
      *
      * @param ownerUserId 房主 8 位用户号
      * @param countryCode 国家 ISO alpha2
-     * @param modified    更新时间，GMT+3
      * @return 更新行数
      */
-    @Update("UPDATE room_info SET country_code = #{countryCode}, modified = #{modified} WHERE owner_user_id = #{ownerUserId}")
-    int updateCountryByOwner(@Param("ownerUserId") String ownerUserId, @Param("countryCode") String countryCode,
-            @Param("modified") LocalDateTime modified);
+    @Update("UPDATE room_info SET country_code=#{countryCode} WHERE owner_user_id=#{ownerUserId} AND status='ACTIVE'")
+    int updateCountryByOwner(@Param("ownerUserId") String ownerUserId, @Param("countryCode") String countryCode);
 
     /**
      * 解散一间仍有效的房间。
@@ -117,7 +115,7 @@ public interface RoomInfoMapper extends BaseMapper<RoomInfoDO> {
      */
     @Update("""
             UPDATE room_info
-            SET status = 'DISSOLVED', close_pending = 1, close_retry_at = #{dissolvedAt}, dissolved_at = #{dissolvedAt}, modified = #{dissolvedAt}
+            SET status = 'DISSOLVED', close_pending = 1, close_retry_at = #{dissolvedAt}, dissolved_at = #{dissolvedAt}
             WHERE room_no = #{roomNo} AND status = 'ACTIVE'
             """)
     int dissolve(@Param("roomNo") String roomNo, @Param("dissolvedAt") LocalDateTime dissolvedAt);
@@ -179,4 +177,31 @@ public interface RoomInfoMapper extends BaseMapper<RoomInfoDO> {
             </script>
             """)
     Page<RoomInfoDO> page(Page<RoomInfoDO> page, @Param("query") RoomAdminQuery query);
+
+    /** 按锁定时的更新时间全量保存资料，允许清空简介、公告。修改时间由数据库自动更新。 */
+    @Update("UPDATE room_info SET room_name=#{roomName},cover_key=#{coverKey},introduction=#{introduction},"
+            + "announcement=#{announcement} "
+            + "WHERE room_no=#{roomNo} AND status='ACTIVE' AND modified=#{modified}")
+    int updateInfo(RoomInfoDO row);
+
+    /** 封面审核只影响当前仍引用该资源的活跃房间。 */
+    @Select("SELECT room_no FROM room_info WHERE cover_key=#{key} AND status='ACTIVE'")
+    List<String> roomsUsingCover(String key);
+
+    /** 同步国家前锁定该房主的房间，保留变更前的值。 */
+    @Select("SELECT * FROM room_info WHERE owner_user_id=#{userId} AND status='ACTIVE' ORDER BY id FOR UPDATE")
+    List<RoomInfoDO> activeByOwner(String userId);
+
+    /** 只更新麦位数量。 */
+    @Update("UPDATE room_info SET seat_count=#{value},modified=CURRENT_TIMESTAMP WHERE room_no=#{room} AND status='ACTIVE'")
+    int updateSeatCount(@Param("room") String room, @Param("value") int value);
+
+    /** 只更新上麦方式。 */
+    @Update("UPDATE room_info SET seat_mode=#{value},modified=CURRENT_TIMESTAMP WHERE room_no=#{room} AND status='ACTIVE'")
+    int updateSeatMode(@Param("room") String room, @Param("value") String value);
+
+    /** 只更新排麦方式。 */
+    @Update("UPDATE room_info SET queue_mode=#{value},modified=CURRENT_TIMESTAMP WHERE room_no=#{room} AND status='ACTIVE'")
+    int updateQueueMode(@Param("room") String room, @Param("value") String value);
+
 }

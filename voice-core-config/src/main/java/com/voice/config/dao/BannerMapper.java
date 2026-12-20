@@ -19,6 +19,14 @@ import java.util.List;
  */
 @Mapper
 public interface BannerMapper {
+    /** 普通读取与写入前的锁定读取共用完整字段。 */
+    String DETAIL = """
+            SELECT id, placement, title, image_key, jump_type, page_code, jump_target, enabled, sort,
+                   start_at, end_at, created, modified
+            FROM banner
+            WHERE id = #{id}
+            """;
+
     /**
      * 按位置和启用状态分页。排序只看 sort，相同序号再按主键。总数和翻页由分页插件处理。
      *
@@ -43,13 +51,12 @@ public interface BannerMapper {
      * @param id 主键
      * @return Banner，不存在时为空
      */
-    @Select("""
-            SELECT id, placement, title, image_key, jump_type, page_code, jump_target, enabled, sort,
-                   start_at, end_at, created, modified
-            FROM banner
-            WHERE id = #{id}
-            """)
+    @Select(DETAIL)
     BannerDO getById(long id);
+
+    /** 按配置主键取得最新值，锁保持到修改与审计快照生成结束。 */
+    @Select(DETAIL + " FOR UPDATE")
+    BannerDO lockById(long id);
 
     /**
      * 读出某个位置全部启用的 Banner。时间是否生效由读取方再判断。

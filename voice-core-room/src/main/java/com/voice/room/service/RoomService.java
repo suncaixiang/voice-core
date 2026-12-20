@@ -16,15 +16,18 @@ import com.voice.room.model.command.RoomSessionCommand;
  */
 public interface RoomService {
     /**
-     * 创建房间。客户端封面必填且须审核；后台代建封面可空。已上传的封面未过审时返回默认封面。
+     * 客户端创建房间。封面必填，未过审时返回默认封面。
      *
      * @param command 房主、名称、封面、可选背景和简介
      * @return 新建的房间
      */
     RoomView create(CreateRoomCommand command);
 
+    /** 运营代建允许不传封面，操作人来自后台认证上下文。 */
+    RoomView createByAdmin(CreateRoomCommand command, long adminId);
+
     /** 按七位房间号查询未解散房间的公开资料。 */
-    RoomView detail(String roomNo);
+    RoomView detail(String roomNo, String viewerId);
 
     /**
      * 首页和发现页共用的未解散房间列表。按创建顺序倒序，保留空房，返回公开封面、在线人数和头像。
@@ -57,7 +60,7 @@ public interface RoomService {
      *
      * @param roomNo 7 位房间号
      */
-    void dissolveByRoomNo(String roomNo);
+    void dissolveByRoomNo(String roomNo, long adminId);
 
     /**
      * 房主改国家后，同步其下所有房间，含已解散。国家为空则不写。
