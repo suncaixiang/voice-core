@@ -21,6 +21,23 @@ import java.util.List;
  */
 @Mapper
 public interface BizOutboxMapper extends BaseMapper<BizOutboxDO> {
+    /** 按接收人和帧类型找最早未确认回执，补发不依赖 Redis 曾经是否有订阅者。 */
+    @Select("""
+            SELECT id, payload FROM biz_outbox
+            WHERE user_id = #{userId} AND message_type = #{type}
+              AND status IN ('PENDING', 'PROCESSING', 'FAILED', 'SENT')
+            ORDER BY id LIMIT 1
+            """)
+    BizOutboxDO firstUnconfirmed(@Param("userId") String userId, @Param("type") String type);
+
+    /** 确认可能早于发布线程回写 SENT，清除领取令牌防止迟到结果覆盖确认状态。 */
+    @Update("""
+            UPDATE biz_outbox SET status = 'ACKED', claim_token = NULL, locked_until = NULL,
+                next_retry_time = NULL, last_error = NULL
+            WHERE id = #{id} AND user_id = #{userId} AND message_type = #{type} AND status != 'ACKED'
+            """)
+    int acknowledge(@Param("userId") String userId, @Param("type") String type, @Param("id") long id);
+
     /**
      * 同事务写入待发布帧。
      *

@@ -59,7 +59,7 @@ final class S3ObjectStore implements ObjectStore {
             if (ex.statusCode() == 412) {
                 throw new com.voice.common.error.BizException(com.voice.common.error.ErrorCode.CONFLICT, "对象已存在");
             }
-            log.warn("对象写入失败 objectKey={} status={}", key, ex.statusCode());
+            log.warn("对象写入失败 status={}", ex.statusCode());
             throw ex;
         }
     }

@@ -73,7 +73,7 @@ class MediaResourceUploadTest {
 
     /** 免审场景不能进入审核队列，包含旧版仍为已上传状态的反馈。 */
     @ParameterizedTest
-    @EnumSource(value = ImageScene.class, names = {"ADMIN", "FEEDBACK", "LOGIN_FEEDBACK"})
+    @EnumSource(value = ImageScene.class, names = {"ADMIN", "FEEDBACK", "LOGIN_FEEDBACK", "REPORT"})
     void skipsReviewForExemptScenes(ImageScene scene) {
         assertThrows(BizException.class, () -> service.markReviewing(8L, scene));
         verifyNoInteractions(mapper);

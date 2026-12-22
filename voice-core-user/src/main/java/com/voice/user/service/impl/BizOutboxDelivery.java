@@ -66,12 +66,17 @@ class BizOutboxDelivery {
         }
     }
 
+    /** 发布和断线补发使用相同的事件号，便于接收端去重。 */
+    String frame(BizOutboxDO row) {
+        ObjectNode body = JsonUtils.readRequired(json, row.getPayload(), ObjectNode.class);
+        body.put("eventId", row.getId().toString());
+        return JsonUtils.write(json, body);
+    }
+
     /** 单条失败独立退避，其余帧仍能发布。 */
     private boolean deliver(BizOutboxDO row, String token) {
         try {
-            ObjectNode body = JsonUtils.readRequired(json, row.getPayload(), ObjectNode.class);
-            body.put("eventId", row.getId().toString());
-            presence.publishPush(new PresencePushNotice(row.getUserId(), JsonUtils.write(json, body)).payload());
+            presence.publishPush(new PresencePushNotice(row.getUserId(), frame(row)).payload());
             return true;
         } catch (RuntimeException ex) {
             outbox.retry(row.getId(), token, AppClock.now(), Math.max(1, maxAttempts), ex.getClass().getSimpleName());

@@ -15,7 +15,9 @@ public enum OutboxFrameType {
     /** 有人关注了接收人。 */
     USER_FOLLOWED,
     /** 动态发布结果。 */
-    MOMENT_PUBLISH_RESULT;
+    MOMENT_PUBLISH_RESULT,
+    /** 仅下发给举报人的受理回执。 */
+    REPORT_RECEIVED;
 
     /**
      * 协议和 Outbox 里的 type，例如 red_dot_changed。

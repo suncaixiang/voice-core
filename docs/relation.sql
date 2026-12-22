@@ -57,7 +57,7 @@ CREATE TABLE IF NOT EXISTS biz_outbox (
   user_id       CHAR(8)      NOT NULL COMMENT '接收人，8 位用户号',
   message_type  VARCHAR(32)  NOT NULL COMMENT '出站帧 type，例如 red_dot_changed',
   payload       JSON         NOT NULL COMMENT '发给客户端的帧 JSON',
-  status        VARCHAR(16)  NOT NULL COMMENT 'PENDING待发布、PROCESSING已领取、SENT已发布、FAILED待处理',
+  status        VARCHAR(16)  NOT NULL COMMENT 'PENDING待发布、PROCESSING已领取、SENT已发布、FAILED待处理、ACKED已确认',
   created       DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '写入时间，UTC+3',
   claim_token CHAR(36) NULL COMMENT '本次领取编号',
   locked_until DATETIME NULL COMMENT '领取截止时间，UTC+3',

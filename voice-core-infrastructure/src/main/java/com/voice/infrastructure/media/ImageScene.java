@@ -6,7 +6,7 @@ import com.voice.common.error.ErrorCode;
 import java.util.Locale;
 
 /**
- * 媒体资源场景。同一个桶按场景分目录，反馈目录允许混合上传图片和视频。
+ * 媒体资源场景。同一个桶按场景分目录，反馈和举报目录允许混合上传图片和视频。
  *
  * @author scx
  */
@@ -24,7 +24,9 @@ public enum ImageScene {
     /** 已登录账号的反馈图片和视频，不参与审核。 */
     FEEDBACK("feedback", false),
     /** 登录与注册问题附件，独立目录避免与其他反馈混用。 */
-    LOGIN_FEEDBACK("feedback/login", false);
+    LOGIN_FEEDBACK("feedback/login", false),
+    /** 举报截图、录屏和被举报的消息图片仅供取证，全部免审。 */
+    REPORT("report", false);
 
     /** 该场景在桶中的目录名。 */
     private final String directory;
@@ -45,9 +47,9 @@ public enum ImageScene {
         return directory;
     }
 
-    /** 两种反馈附件共用格式和大小限制，提交时按各自场景校验。 */
-    public boolean isFeedback() {
-        return this == FEEDBACK || this == LOGIN_FEEDBACK;
+    /** 反馈和举报允许上传视频，提交时按各自场景校验。 */
+    public boolean supportsVideo() {
+        return this == FEEDBACK || this == LOGIN_FEEDBACK || this == REPORT;
     }
 
     /** 是否需要在业务提交时审核资源。 */

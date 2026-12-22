@@ -19,14 +19,14 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 /**
- * 反馈图片与视频共用媒体地址，只有反馈允许上传视频。
+ * 反馈和举报的图片、视频共用媒体地址，其他场景仅接受图片。
  *
  * @author scx
  */
 class FeedbackFilesTest {
-    /** 相同容器的图片、视频分别识别，非反馈场景不能上传视频。 */
+    /** 相同容器的图片、视频分别识别，附件场景允许上传视频。 */
     @ParameterizedTest
-    @EnumSource(value = ImageScene.class, names = {"FEEDBACK", "LOGIN_FEEDBACK"})
+    @EnumSource(value = ImageScene.class, names = {"FEEDBACK", "LOGIN_FEEDBACK", "REPORT"})
     void detectsVideoAndImageWithoutTrustingFileNames(ImageScene scene) {
         var store = mock(ObjectStore.class);
         var properties = new MediaStorageProperties();
@@ -53,15 +53,16 @@ class FeedbackFilesTest {
                 new byte[]{(byte) 0x89, 0x50, 0x4e, 0x47}), 4)).getContentType());
     }
 
-    /** 含运营图在内的所有非反馈场景都必须拒绝两种视频，不能写入存储。 */
+    /** 含运营图在内的所有纯图片场景都必须拒绝两种视频，不能写入存储。 */
     @Test
-    void onlyFeedbackAcceptsVideos() {
+    void onlyEvidenceAndFeedbackAcceptVideos() {
         var store = mock(ObjectStore.class);
         var service = new S3MediaStorageService(store, new MediaStorageProperties());
         assertFalse(ImageScene.FEEDBACK.needsReview());
         assertFalse(ImageScene.LOGIN_FEEDBACK.needsReview());
+        assertFalse(ImageScene.REPORT.needsReview());
         for (ImageScene scene : ImageScene.values()) {
-            if (scene != ImageScene.FEEDBACK && scene != ImageScene.LOGIN_FEEDBACK) {
+            if (scene != ImageScene.FEEDBACK && scene != ImageScene.LOGIN_FEEDBACK && scene != ImageScene.REPORT) {
                 var mp4 = new MediaUpload(scene, container("mp42"), 20);
                 var mov = new MediaUpload(scene, container("qt  "), 20);
                 assertThrows(BizException.class, () -> service.uploadImage(mp4));
@@ -86,7 +87,7 @@ class FeedbackFilesTest {
 
     /** 超限和伪装类型都要在访问对象存储前拒绝。 */
     @ParameterizedTest
-    @EnumSource(value = ImageScene.class, names = {"FEEDBACK", "LOGIN_FEEDBACK"})
+    @EnumSource(value = ImageScene.class, names = {"FEEDBACK", "LOGIN_FEEDBACK", "REPORT"})
     void rejectsOversizeAndUnsafeTypes(ImageScene scene) {
         var service = new S3MediaStorageService(mock(ObjectStore.class), new MediaStorageProperties());
         var video = container("isom");
