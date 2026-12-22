@@ -111,7 +111,7 @@ class RoomFollowServiceImplTest {
     void followRejectsGuest() {
         when(accounts.getByUserId("37261948")).thenReturn(account(AccountType.GUEST, AccountStatus.NORMAL));
         BizException ex = assertThrows(BizException.class, () -> service.follow("37261948", "4829173"));
-        assertEquals(ErrorCode.PROFILE_INCOMPLETE, ex.errorCode());
+        assertEquals(ErrorCode.GUEST_RESTRICTED, ex.errorCode());
     }
 
     @Test

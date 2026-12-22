@@ -5,10 +5,10 @@ import org.springframework.stereotype.Service;
 import com.voice.common.error.BizException;
 import com.voice.common.error.ErrorCode;
 import com.voice.room.dataobject.RoomInfoDO;
+import com.voice.room.enums.RoomInfoField;
 import com.voice.room.enums.RoomOperationType;
 import org.springframework.transaction.annotation.Transactional;
 import com.voice.room.dao.RoomInfoMapper;
-import java.util.Map;
 import com.voice.room.enums.RoomSeatCount;
 import com.voice.room.enums.RoomQueueMode;
 import com.voice.room.enums.RoomSeatMode;
@@ -47,9 +47,9 @@ public class RoomSeatSettingServiceImpl implements RoomSeatSettingService {
             return;
         }
         rooms.updateSeatCount(room.getRoomNo(), value);
-        history.record(room, operator.userId(), RoomOperationType.UPDATE_SEAT_COUNT,
-                java.util.Collections.singletonMap("seatCount", room.getSeatCount()), Map.of("seatCount", value));
-        publisher.changed(room.getRoomNo(), "seatCount");
+        history.recordField(room, operator.userId(), RoomOperationType.UPDATE_SEAT_COUNT,
+                RoomInfoField.SEAT_COUNT, room.getSeatCount(), value);
+        publisher.changed(room.getRoomNo(), RoomInfoField.SEAT_COUNT);
     }
 
     /** 修改上麦方式。 */
@@ -64,9 +64,9 @@ public class RoomSeatSettingServiceImpl implements RoomSeatSettingService {
             return;
         }
         rooms.updateSeatMode(room.getRoomNo(), value);
-        history.record(room, operator.userId(), RoomOperationType.UPDATE_SEAT_MODE,
-                java.util.Collections.singletonMap("seatMode", room.getSeatMode()), Map.of("seatMode", value));
-        publisher.changed(room.getRoomNo(), "seatMode");
+        history.recordField(room, operator.userId(), RoomOperationType.UPDATE_SEAT_MODE,
+                RoomInfoField.SEAT_MODE, room.getSeatMode(), value);
+        publisher.changed(room.getRoomNo(), RoomInfoField.SEAT_MODE);
     }
 
     /** 修改排麦方式。 */
@@ -81,8 +81,8 @@ public class RoomSeatSettingServiceImpl implements RoomSeatSettingService {
             return;
         }
         rooms.updateQueueMode(room.getRoomNo(), value);
-        history.record(room, operator.userId(), RoomOperationType.UPDATE_QUEUE_MODE,
-                java.util.Collections.singletonMap("queueMode", room.getQueueMode()), Map.of("queueMode", value));
-        publisher.changed(room.getRoomNo(), "queueMode");
+        history.recordField(room, operator.userId(), RoomOperationType.UPDATE_QUEUE_MODE,
+                RoomInfoField.QUEUE_MODE, room.getQueueMode(), value);
+        publisher.changed(room.getRoomNo(), RoomInfoField.QUEUE_MODE);
     }
 }

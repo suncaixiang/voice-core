@@ -29,7 +29,7 @@ local function leave(u,closingRoom)
             call('DEL',p..'deadlines')
         end
         -- 解散时已经发布整房事件，不能再为每位成员重复广播离房。
-        if not closingRoom then emit(r,u,'ROOM_MEMBER_LEFT') end
+        if not closingRoom then emit(r,u,ROOM_MEMBER_LEFT) end
     end
     return task
 end

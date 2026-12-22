@@ -11,7 +11,9 @@ public enum ImRegisterStatus {
     /** 声网已有该用户，本地记下了 uuid。 */
     REGISTERED,
     /** 最近一次注册失败，定时任务会再试。 */
-    FAILED;
+    FAILED,
+    /** 游客不注册声网 IM，补偿任务已终止。 */
+    SKIPPED_GUEST;
 
     /**
      * 是否已经和这个名字对上。

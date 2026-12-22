@@ -100,7 +100,7 @@ public interface UserAccountMapper extends BaseMapper<UserAccountDO> {
     /** 动态作者、评论及回复展示只取公开字段和可见性判定列。 */
     @Select("""
             <script>
-            SELECT id, user_id, nickname, avatar_key, status FROM user_account WHERE user_id IN
+            SELECT id, user_id, nickname, avatar_key, status, account_type FROM user_account WHERE user_id IN
             <foreach collection="userIds" item="uid" open="(" separator="," close=")">#{uid}</foreach>
             </script>
             """)
@@ -146,7 +146,7 @@ public interface UserAccountMapper extends BaseMapper<UserAccountDO> {
     /** 在线用户名单按非空用户号批量查公开资料，过滤封禁和注销账号。生日仅用于计算周岁。 */
     @Select("""
             <script>
-            SELECT user_id, nickname, avatar_key, gender, birth_date, country_code, status
+            SELECT user_id, nickname, avatar_key, gender, birth_date, country_code, status, account_type
             FROM user_account
             WHERE user_id IN
             <foreach collection="userIds" item="id" open="(" separator="," close=")">#{id}</foreach>
@@ -214,7 +214,7 @@ public interface UserAccountMapper extends BaseMapper<UserAccountDO> {
     /**
      * 锁定账号，关系写入和统计校准使用同一把锁。涉及两个账号时按 8 位号升序加锁。
      */
-    @Select("SELECT id, user_id, status FROM user_account WHERE user_id = #{userId} FOR UPDATE")
+    @Select("SELECT id, user_id, status, account_type FROM user_account WHERE user_id = #{userId} FOR UPDATE")
     UserAccountDO lockRelationAccount(@Param("userId") String userId);
 
     /**

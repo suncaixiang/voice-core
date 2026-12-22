@@ -151,7 +151,7 @@
 |---|---|---|
 | `user:guest-lock:<deviceId>` | [SessionManager](../voice-core-user/src/main/java/com/voice/user/manager/SessionManager.java) | 同设备游客创建互斥 |
 | `voice:register:quota:device:<摘要>`、`voice:register:quota:ip:<摘要>` | [RegistrationQuota](../voice-core-user/src/main/java/com/voice/user/service/impl/RegistrationQuota.java) | 完善资料时先锁注册设备，再锁注册 IP。取得两把锁后才开启用户库事务，按最新正式账号数量判断名额，事务完成后逆序解锁。前缀沿用 `voice.jobs.prefix` |
-| `voice:im:register:user:<userId>` | [ImChatSupport](../voice-core-user/src/main/java/com/voice/user/im/service/impl/ImChatSupport.java) | 同一用户的 IM 注册互斥 |
+| `voice:im:register:user:<userId>` | [ImRegistration](../voice-core-user/src/main/java/com/voice/user/im/service/impl/ImRegistration.java) | 同一用户的即时注册与补偿互斥，补偿在锁内核对账号类型 |
 | `voice:im:register:lock`、`voice:im:register:cursor` | [ImAccountServiceImpl](../voice-core-user/src/main/java/com/voice/user/im/service/impl/ImAccountServiceImpl.java) | 多实例互斥扫描未注册 IM 账户，每批 100 条 |
 | `voice:relation:recalc:lock`、`voice:relation:recalc:cursor` | [UserRelationRecalcScheduler](../voice-core-user/src/main/java/com/voice/user/manager/UserRelationRecalcScheduler.java) | 默认每 10 分钟校准关注关系计数，每批 100 条 |
 

@@ -9,6 +9,7 @@ import com.voice.config.service.CountryService;
 import com.voice.user.dao.UserAccountMapper;
 import com.voice.user.dataobject.UserAccountDO;
 import com.voice.user.enums.AccountStatus;
+import com.voice.user.enums.AccountType;
 import com.voice.user.enums.UserRelationStatus;
 import com.voice.user.manager.PresenceStore;
 import com.voice.user.manager.PresenceStore.OnlineEntry;
@@ -113,6 +114,17 @@ class OnlineUserListSupportTest {
                 page.items().stream().map(OnlineUserView::followable).toList());
     }
 
+    /** 游客仍在在线列表内，但不能作为关注目标。 */
+    @Test
+    void guestRemainsVisibleWithoutFollowButton() {
+        var guest = profile("01234567");
+        guest.setAccountType(AccountType.GUEST.name());
+        when(store.recentOnline(null, 32)).thenReturn(List.of(new OnlineEntry(1, guest.getUserId())));
+        when(accounts.listOnlineProfiles(List.of(guest.getUserId()))).thenReturn(List.of(guest));
+        var page = support.list(store, VIEWER, AccountStatus.NORMAL.name(), null, null);
+        assertFalse(page.items().getFirst().followable());
+    }
+
     /** 查看人资料未完成时不查关注关系，也不能把空关系误判成可关注。 */
     @Test
     void incompleteViewerCannotFollowAnyone() {
@@ -152,6 +164,7 @@ class OnlineUserListSupportTest {
     private static UserAccountDO profile(String userId) {
         var row = new UserAccountDO();
         row.setUserId(userId);
+        row.setAccountType(AccountType.REGULAR.name());
         row.setStatus(AccountStatus.NORMAL.name());
         row.setCountryCode("sa");
         row.setBirthDate(AppClock.today().minusYears(20).withDayOfYear(1).toString());

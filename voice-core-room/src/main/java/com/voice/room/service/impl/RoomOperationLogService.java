@@ -5,12 +5,14 @@ import org.springframework.stereotype.Service;
 import com.voice.room.dao.RoomOperationLogMapper;
 import com.voice.room.dataobject.RoomInfoDO;
 import com.voice.room.dataobject.RoomOperationLogDO;
+import com.voice.room.enums.RoomInfoField;
 import com.voice.room.enums.RoomOperatorType;
 import com.voice.room.enums.RoomOperationType;
 import com.voice.room.enums.RoomRole;
 import com.voice.common.text.JsonUtils;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.voice.user.model.CoverReviewed;
+import java.util.Collections;
 import java.util.Map;
 
 /**
@@ -34,6 +36,13 @@ public class RoomOperationLogService {
         row.setOperatorRole((room.getOwnerUserId().equals(user) ? RoomRole.OWNER : RoomRole.ADMIN).name());
         row.setOperatorUserId(user);
         save(row, room.getRoomNo(), type, before, after);
+    }
+
+    /** 单字段变更统一使用协议字段名，保留首次设置或清空时的空值。 */
+    void recordField(RoomInfoDO room, String user, RoomOperationType type, RoomInfoField field,
+                     Object before, Object after) {
+        record(room, user, type, Collections.singletonMap(field.getField(), before),
+                Collections.singletonMap(field.getField(), after));
     }
 
     /** 后台账号取自运营后台的认证上下文。 */

@@ -3,6 +3,7 @@ package com.voice.room.service.impl;
 import jakarta.annotation.Resource;
 import org.springframework.stereotype.Service;
 import com.voice.room.dao.RoomEventTaskMapper;
+import com.voice.room.enums.RoomEventType;
 import com.voice.common.text.AppClock;
 import com.voice.room.service.RoomEventRetryService;
 
@@ -28,7 +29,7 @@ public class RoomEventRetryServiceImpl implements RoomEventRetryService {
     public void retry() {
         for (var task : tasks.due(AppClock.now())) {
             try {
-                if ("ROOM_BLACKLISTED".equals(task.getEventType())) {
+                if (RoomEventType.fromName(task.getEventType()) == RoomEventType.ROOM_BLACKLISTED) {
                     // 即时退房无需等待资料发布锁，补偿仍需复核原会话。
                     var now = AppClock.now().withNano(0);
                     var until = now.plusSeconds(15);

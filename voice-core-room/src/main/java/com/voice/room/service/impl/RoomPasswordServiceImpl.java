@@ -6,6 +6,7 @@ import com.voice.common.text.AppClock;
 import com.voice.room.dao.RoomInfoMapper;
 import com.voice.room.dataobject.RoomInfoDO;
 import com.voice.room.enums.RoomAccessType;
+import com.voice.room.enums.RoomInfoField;
 import com.voice.room.enums.RoomOperationType;
 import com.voice.room.model.command.RoomSessionCommand;
 import com.voice.room.service.RoomPasswordService;
@@ -73,7 +74,7 @@ public class RoomPasswordServiceImpl implements RoomPasswordService {
                 RoomOperationType action = type == RoomAccessType.OPEN
                         ? RoomOperationType.REMOVE_PASSWORD : RoomOperationType.SET_PASSWORD;
                 history.record(row, operator.userId(), action, null, null);
-                publisher.changed(roomNo, "accessType");
+                publisher.changed(roomNo, RoomInfoField.ACCESS_TYPE);
             } else {
                 history.record(row, operator.userId(), RoomOperationType.CHANGE_PASSWORD, null, null);
             }

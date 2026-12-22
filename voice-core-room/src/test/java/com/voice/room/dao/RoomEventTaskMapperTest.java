@@ -1,6 +1,7 @@
 package com.voice.room.dao;
 
 import com.voice.room.dataobject.RoomEventTaskDO;
+import com.voice.room.enums.RoomEventType;
 import com.zaxxer.hikari.HikariDataSource;
 import org.apache.ibatis.mapping.Environment;
 import org.apache.ibatis.session.Configuration;
@@ -49,6 +50,14 @@ class RoomEventTaskMapperTest {
             task.setRetryAt(now);
             mapper.insert(task);
             long id = task.getId();
+            // 旧字符串记录与枚举参数可以互查，同一用户的角色任务不得被退房清理误删。
+            sql.update("INSERT INTO room_event_task(room_no,user_id,event_type,retry_at) VALUES(?,?,?,?)",
+                    task.getRoomNo(), task.getUserId(), "ROOM_BLACKLISTED", now);
+            var removals = mapper.listByUserAndType(task.getRoomNo(), task.getUserId(), RoomEventType.ROOM_BLACKLISTED);
+            assertEquals(1, removals.size());
+            mapper.complete(id, RoomEventType.ROOM_BLACKLISTED);
+            mapper.complete(removals.getFirst().getId(), RoomEventType.ROOM_BLACKLISTED);
+            assertEquals(1, mapper.due(now).size());
             var ready = new CyclicBarrier(2);
             java.util.concurrent.Callable<Integer> claim = () -> {
                 ready.await(5, TimeUnit.SECONDS);

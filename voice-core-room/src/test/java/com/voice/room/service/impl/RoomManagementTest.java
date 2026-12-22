@@ -1,5 +1,6 @@
 package com.voice.room.service.impl;
 
+import com.voice.room.enums.RoomInfoField;
 import com.voice.room.enums.RoomOperationType;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.voice.user.model.CoverReviewed;
@@ -123,11 +124,53 @@ class RoomManagementTest {
         var saved = ArgumentCaptor.forClass(RoomInfoDO.class);
         verify(rooms).updateInfo(saved.capture());
         org.junit.jupiter.api.Assertions.assertEquals(modified, saved.getValue().getModified());
-        verify(publisher).changed(owner.roomNo(), "introduction", "announcement");
+        verify(publisher).changed(owner.roomNo(), RoomInfoField.INTRODUCTION, RoomInfoField.ANNOUNCEMENT);
         assertNull(saved.getValue().getIntroduction());
         assertNull(saved.getValue().getAnnouncement());
         command.setAnnouncement("😀".repeat(301));
         assertThrows(BizException.class, () -> service.update(owner, command));
+    }
+
+    /** 换图日志记录原图键，发布端仅接收可展示的封面地址字段。 */
+    @Test
+    void keepsOriginalCoverInAuditOnly() throws Exception {
+        var service = new RoomInfoServiceImpl();
+        var words = mock(SensitiveWordService.class);
+        var resources = mock(com.voice.user.service.MediaResourceService.class);
+        var reviews = mock(com.voice.user.service.MediaReviewService.class);
+        var publisher = mock(RoomEventPublisher.class);
+        var log = new RoomOperationLogService();
+        var mapper = mock(RoomOperationLogMapper.class);
+        var json = new ObjectMapper();
+        setField(log, "logs", mapper);
+        setField(log, "json", json);
+        setField(service, "access", access);
+        setField(service, "rooms", rooms);
+        setField(service, "publisher", publisher);
+        setField(service, "history", log);
+        setField(service, "resources", resources);
+        setField(service, "reviews", reviews);
+        setField(service, "sensitiveWords", words);
+        setField(service, "userTransactionManager", mock(org.springframework.transaction.PlatformTransactionManager.class));
+        when(words.masker()).thenReturn(java.util.function.UnaryOperator.identity());
+        room.setRoomName("Night");
+        room.setCoverKey("original");
+        var command = new RoomInfoCommand();
+        command.setRoomName("Night");
+        command.setCoverKey("room-cover/20261220/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png");
+        var cover = new com.voice.user.dataobject.MediaResourceDO();
+        cover.setStatus("UPLOADED");
+        when(resources.find(com.voice.infrastructure.media.ImageScene.ROOM_COVER, command.getCoverKey())).thenReturn(cover);
+        when(rooms.updateInfo(org.mockito.ArgumentMatchers.any())).thenReturn(1);
+        service.update(owner, command);
+        verify(reviews).open(cover);
+        verify(publisher).changed(owner.roomNo(), RoomInfoField.COVER_URL);
+        var entry = ArgumentCaptor.forClass(RoomOperationLogDO.class);
+        verify(mapper).insert(entry.capture());
+        org.junit.jupiter.api.Assertions.assertEquals(json.createObjectNode().put("coverKey", "original"),
+                json.readTree(entry.getValue().getBeforeData()));
+        org.junit.jupiter.api.Assertions.assertEquals(json.createObjectNode().put("coverKey", command.getCoverKey()),
+                json.readTree(entry.getValue().getAfterData()));
     }
 
     /** 词表只加载一次，原短名在等待期间变化时不能覆盖新名称。 */
@@ -201,7 +244,7 @@ class RoomManagementTest {
         verifyNoInteractions(publisher);
         when(rooms.roomsUsingCover("new")).thenReturn(java.util.List.of(owner.roomNo()));
         listener.reviewed(new CoverReviewed("new", "PASSED", "REJECTED", 9L));
-        verify(publisher).changed(owner.roomNo(), "coverUrl");
+        verify(publisher).changed(owner.roomNo(), RoomInfoField.COVER_URL);
         var records = ArgumentCaptor.forClass(RoomOperationLogDO.class);
         verify(mapper, org.mockito.Mockito.times(2)).insert(records.capture());
         var password = records.getAllValues().getFirst();
@@ -218,7 +261,8 @@ class RoomManagementTest {
         var service = new RoomSeatSettingServiceImpl();
         setField(service, "access", access);
         setField(service, "rooms", rooms);
-        setField(service, "publisher", mock(RoomEventPublisher.class));
+        var publisher = mock(RoomEventPublisher.class);
+        setField(service, "publisher", publisher);
         setField(service, "history", history);
         room.setSeatMode("FREE");
         room.setQueueMode("AUTO");
@@ -229,7 +273,10 @@ class RoomManagementTest {
         assertThrows(BizException.class, () -> service.updateSeatMode(owner, "AUTO"));
         assertThrows(BizException.class, () -> service.updateQueueMode(owner, "FREE"));
         verify(rooms).updateQueueMode(owner.roomNo(), "MANUAL");
-        verifyNoMoreInteractions(rooms);
+        verify(history).recordField(room, owner.userId(), RoomOperationType.UPDATE_QUEUE_MODE,
+                RoomInfoField.QUEUE_MODE, "AUTO", "MANUAL");
+        verify(publisher).changed(owner.roomNo(), RoomInfoField.QUEUE_MODE);
+        verifyNoMoreInteractions(rooms, history, publisher);
     }
 
     /** 管理员不能拉黑房主和其他管理员，房主拉黑管理员会一并撤权。 */

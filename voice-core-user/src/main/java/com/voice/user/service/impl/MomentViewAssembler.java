@@ -56,17 +56,13 @@ final class MomentViewAssembler {
     }
 
     /**
-     * 双方都必须是正常账号才能点关注。
+     * 列表和详情沿用相同的关注按钮展示条件。
      */
     static boolean followable(String viewerUserId, String viewerStatus, UserAccountDO author,
                               UserRelationStatus relation) {
         // 作者不在时没有可关注的人。
         if (author == null || author.getId() == null) {
             return false;
-        }
-        // 广场允许匿名查看，正常作者仍展示按钮，点击后由客户端引导登录。
-        if (viewerUserId == null) {
-            return AccountStatus.NORMAL.matches(author.getStatus());
         }
         return RelationListSupport.followable(viewerUserId, viewerStatus, author, relation);
     }

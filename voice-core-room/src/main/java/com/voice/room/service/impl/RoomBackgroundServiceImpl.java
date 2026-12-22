@@ -1,5 +1,6 @@
 package com.voice.room.service.impl;
 
+import com.voice.room.enums.RoomInfoField;
 import com.voice.room.enums.RoomOperationType;
 import com.voice.room.dao.RoomInfoMapper;
 import com.voice.room.model.RoomBackgroundView;
@@ -172,9 +173,8 @@ public class RoomBackgroundServiceImpl implements RoomBackgroundService {
         if (rooms.setBackground(room.getRoomNo(), key, AppClock.now()) == 0) {
             throw new BizException(ErrorCode.NOT_FOUND, "房间不存在");
         }
-        history.record(room, operator.userId(), RoomOperationType.UPDATE_BACKGROUND,
-                java.util.Collections.singletonMap("backgroundKey", room.getBackgroundKey()),
-                java.util.Map.of("backgroundKey", key));
-        publisher.changed(room.getRoomNo(), "backgroundKey", "backgroundUrl");
+        history.recordField(room, operator.userId(), RoomOperationType.UPDATE_BACKGROUND,
+                RoomInfoField.BACKGROUND_KEY, room.getBackgroundKey(), key);
+        publisher.changed(room.getRoomNo(), RoomInfoField.BACKGROUND_KEY, RoomInfoField.BACKGROUND_URL);
     }
 }

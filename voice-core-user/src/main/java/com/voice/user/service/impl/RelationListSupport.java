@@ -5,6 +5,7 @@ import com.voice.user.dao.UserFollowMapper;
 import com.voice.user.dataobject.UserAccountDO;
 import com.voice.user.dataobject.UserFollowDO;
 import com.voice.user.enums.AccountStatus;
+import com.voice.user.enums.AccountType;
 import com.voice.user.enums.UserRelationStatus;
 import com.voice.user.model.RelationEdge;
 import com.voice.user.model.RelationMember;
@@ -57,11 +58,16 @@ public class RelationListSupport {
         return result;
     }
 
-    /** 动态和在线列表共用的已登录用户关注按钮规则。写入时仍须复核账号状态和人数上限。 */
+    /** 动态和在线列表的关注按钮规则。是否允许实际关注由写入入口校验。 */
     static boolean followable(String viewer, String viewerStatus, UserAccountDO target, UserRelationStatus relation) {
-        // 只依赖业务用户号和账号状态，公开资料查询无需读取账号表主键。
-        if (viewer == null || !AccountStatus.NORMAL.matches(viewerStatus)
-                || !AccountStatus.NORMAL.matches(target.getStatus()) || viewer.equals(target.getUserId())) {
+        // 所有查看者都不能关注游客。匿名广场仍可对正常正式账号展示登录引导。
+        if (!AccountType.REGULAR.matches(target.getAccountType()) || !AccountStatus.NORMAL.matches(target.getStatus())) {
+            return false;
+        }
+        if (viewer == null) {
+            return true;
+        }
+        if (!AccountStatus.NORMAL.matches(viewerStatus) || viewer.equals(target.getUserId())) {
             return false;
         }
         // 对方单向关注我时仍可回关。已关注对方或已互关时隐藏按钮。

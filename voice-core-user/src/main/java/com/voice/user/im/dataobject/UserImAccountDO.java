@@ -24,7 +24,7 @@ public class UserImAccountDO {
     private String imUserId;
     /** 声网返回的 uuid。 */
     private String providerUuid;
-    /** PENDING、REGISTERED 或 FAILED。 */
+    /** 注册状态，见 {@link com.voice.user.im.enums.ImRegisterStatus}。 */
     private String registerStatus;
     /** 远端注册成功时间。 */
     private LocalDateTime registeredAt;

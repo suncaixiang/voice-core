@@ -3,7 +3,9 @@ package com.voice.room.service.impl;
 import jakarta.annotation.Resource;
 import org.springframework.stereotype.Service;
 import com.voice.room.dao.RoomInfoMapper;
+import com.voice.room.enums.RoomInfoField;
 import com.voice.room.enums.RoomStatus;
+import com.voice.user.enums.MediaResourceStatus;
 import com.voice.user.model.CoverReviewed;
 import org.springframework.context.event.EventListener;
 
@@ -27,7 +29,7 @@ public class RoomCoverReviewListener {
     /** 仅锁定仍可能引用当前封面的候选房间，跳过已换图或已解散的记录。 */
     @EventListener
     public void reviewed(CoverReviewed event) {
-        boolean changed = "PASSED".equals(event.previous()) != "PASSED".equals(event.current());
+        boolean changed = MediaResourceStatus.PASSED.matches(event.previous()) != MediaResourceStatus.PASSED.matches(event.current());
         for (String room : rooms.roomsUsingCover(event.key())) {
             var current = rooms.lock(room);
             if (current == null || !event.key().equals(current.getCoverKey()) || !RoomStatus.ACTIVE.matches(current.getStatus())) {
@@ -35,7 +37,7 @@ public class RoomCoverReviewListener {
             }
             history.review(room, event);
             if (changed) {
-                publisher.changed(room, "coverUrl");
+                publisher.changed(room, RoomInfoField.COVER_URL);
             }
         }
     }

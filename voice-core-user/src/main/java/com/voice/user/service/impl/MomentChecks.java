@@ -5,6 +5,7 @@ import com.voice.common.error.ErrorCode;
 import com.voice.user.dataobject.UserAccountDO;
 import com.voice.user.dataobject.UserMomentDO;
 import com.voice.user.enums.AccountStatus;
+import com.voice.user.enums.AccountType;
 
 /**
  * 统一动态和评论复核后的缺失、注销与计数冲突语义。
@@ -35,6 +36,16 @@ final class MomentChecks {
             throw new BizException(ErrorCode.NOT_FOUND, "用户不存在");
         }
         return account;
+    }
+
+    /** 发布、点赞和评论要求正式账号，读取作者资料不使用该限制。 */
+    static UserAccountDO requireOperator(UserAccountDO account) {
+        // 沿用作者缺失或已注销的错误语义，复用写入时的账号查询。
+        UserAccountDO operator = author(account);
+        if (!AccountType.REGULAR.matches(operator.getAccountType())) {
+            throw new BizException(ErrorCode.GUEST_RESTRICTED);
+        }
+        return operator;
     }
 
     /** 互动过程中动态已删除时，关联点赞或评论也要随事务回滚。 */

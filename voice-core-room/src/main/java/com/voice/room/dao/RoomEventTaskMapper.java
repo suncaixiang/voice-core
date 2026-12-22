@@ -10,6 +10,7 @@ import org.apache.ibatis.annotations.Param;
 import java.time.LocalDateTime;
 import java.util.List;
 import com.voice.room.dataobject.RoomEventTaskDO;
+import com.voice.room.enums.RoomEventType;
 
 /**
  * 房间投递任务，成功删除，异常按时间重试。
@@ -40,11 +41,12 @@ public interface RoomEventTaskMapper {
     @Delete("DELETE FROM room_event_task WHERE id=#{id} AND retry_at=#{until}")
     int completeOwned(@Param("id") long id, @Param("until") LocalDateTime until);
 
-    /** 按房间和账号查找仍未完成的退房任务，解除黑名单前必须清理原会话。 */
-    @Select("SELECT * FROM room_event_task WHERE room_no=#{room} AND user_id=#{user} AND event_type='ROOM_BLACKLISTED'")
-    List<RoomEventTaskDO> removals(@Param("room") String room, @Param("user") String user);
+    /** 按房间、账号及事件类型查询该用户尚未完成的任务。 */
+    @Select("SELECT * FROM room_event_task WHERE room_no=#{room} AND user_id=#{user} AND event_type=#{type}")
+    List<RoomEventTaskDO> listByUserAndType(@Param("room") String room, @Param("user") String user,
+                                            @Param("type") RoomEventType type);
 
     /** 只清理已执行的任务，重复清理不影响其他事件。 */
-    @Delete("DELETE FROM room_event_task WHERE id=#{id} AND event_type='ROOM_BLACKLISTED'")
-    void complete(long id);
+    @Delete("DELETE FROM room_event_task WHERE id=#{id} AND event_type=#{type}")
+    void complete(@Param("id") long id, @Param("type") RoomEventType type);
 }

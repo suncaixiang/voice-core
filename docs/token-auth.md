@@ -75,6 +75,14 @@ APP 登录使用不透明的 Access Token 和 Refresh Token。Redis 里只保存
 
 第三方登录校验没有改。游客、设备号、年龄和名额规则也没有改。
 
+### 游客权限与 IM 注册
+
+`GUEST` 有独立账号和登录会话，可持业务凭证浏览和收听 RTC。正式账号专属操作按 `accountType` 判断。具体接口见[游客权限对接](../../voice-app/voice-app-web/docs/guest-permissions.md)。
+
+只有正式账号注册时写入 IM 待注册记录。签发 Chat 凭证先校验当前账号类型，私聊还要在补注册任一方之前校验双方均为正常正式账号。`profiles` 沿用原资料查询规则，不按类型筛选，也不触发注册。
+
+补偿只扫描 `user_im_account` 的 `PENDING` 和 `FAILED`。每条任务持有用户注册锁后复核 IM 状态，再通过 `UserAccountMapper.getByUserId` 读取当前账号。游客标记 `SKIPPED_GUEST` 后退出补偿，正式账号仍按原策略重试。已有 `REGISTERED` 记录不做迁移。
+
 ## 访问凭证
 
 业务请求：

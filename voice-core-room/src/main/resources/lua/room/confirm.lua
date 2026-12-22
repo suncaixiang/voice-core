@@ -33,7 +33,7 @@ if not joined then
     -- NX 仅在房间尚未上榜时加入，后续成员进房不会重复创建房间条目。
     call('ZADD',onlineRooms,'NX',0,room)
     -- 先更新所有索引再广播，这样事件里的成员数已经包含本次加入的用户。
-    emit(room,uid,'ROOM_MEMBER_JOINED',role)
+    emit(room,uid,ROOM_MEMBER_JOINED,role)
 end
 -- 已确认的重复请求也返回最新会话快照，保留原加入时间和事件版本。
 return view()

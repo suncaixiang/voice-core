@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS user_im_account (
   user_id          CHAR(8)      NOT NULL COMMENT '8 位用户号',
   im_user_id       VARCHAR(64)  NOT NULL COMMENT '声网 username，u + 8 位用户号，例如 u59765974',
   provider_uuid    VARCHAR(64)  NULL COMMENT '声网返回的 uuid。签发 User Token 用 username',
-  register_status  VARCHAR(16)  NOT NULL COMMENT 'PENDING待注册、REGISTERED已注册、FAILED失败',
+  register_status  VARCHAR(16)  NOT NULL COMMENT 'PENDING待注册、REGISTERED已注册、FAILED失败、SKIPPED_GUEST游客跳过',
   registered_at    DATETIME     NULL COMMENT '远端注册成功时间，UTC+3',
   created          DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间，UTC+3',
   modified         DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间，UTC+3',

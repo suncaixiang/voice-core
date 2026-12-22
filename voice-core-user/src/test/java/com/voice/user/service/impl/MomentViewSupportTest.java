@@ -6,6 +6,7 @@ import com.voice.common.text.CursorCodec;
 import com.voice.user.dao.UserMomentMapper;
 import com.voice.user.dataobject.UserAccountDO;
 import com.voice.user.enums.AccountStatus;
+import com.voice.user.enums.AccountType;
 import com.voice.user.enums.UserRelationStatus;
 import com.voice.user.model.MomentQuery;
 import org.junit.jupiter.api.Test;
@@ -70,6 +71,16 @@ class MomentViewSupportTest {
         assertTrue(MomentViewAssembler.followable(null, null, author(2L, AccountStatus.NORMAL), UserRelationStatus.NONE));
     }
 
+    /** 匿名广场和登录后的列表都不向游客作者展示关注入口。 */
+    @Test
+    void guestAuthorIsVisibleButCannotBeFollowed() {
+        var guest = author(2L, AccountStatus.NORMAL);
+        guest.setAccountType(AccountType.GUEST.name());
+        assertTrue(MomentViewAssembler.visibleAuthor(guest));
+        assertFalse(MomentViewAssembler.followable(null, null, guest, UserRelationStatus.NONE));
+        assertFalse(MomentViewAssembler.followable("1", "NORMAL", guest, UserRelationStatus.FOLLOWED));
+    }
+
     @Test
     void alreadyFollowingOrSelfCannotFollow() {
         UserAccountDO author = author(2L, AccountStatus.NORMAL);
@@ -107,6 +118,7 @@ class MomentViewSupportTest {
         UserAccountDO account = new UserAccountDO();
         account.setId(id);
         account.setUserId(String.valueOf(id));
+        account.setAccountType(AccountType.REGULAR.name());
         account.setStatus(status.name());
         return account;
     }

@@ -21,7 +21,7 @@ if call('SETNX',p..'closed','1')==1 then
     call('UNLINK',p..'order',p..'deadlines',p..'admins',p..'owner',p..'access',p..'blacklist')
     call('ZREM',onlineRooms,room)
     -- 只发送一次整房解散事件，清理每个成员时不再发送单独的退出事件。
-    emit(room,'','ROOM_DISSOLVED')
+    emit(room,'',ROOM_DISSOLVED)
 end
 -- 提交线程只关闭准入并广播，后续领取任务的工作线程再回收成员。
 if tonumber(limit)==0 then return 'more' end

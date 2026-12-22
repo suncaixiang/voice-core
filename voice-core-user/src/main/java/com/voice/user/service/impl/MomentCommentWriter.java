@@ -143,6 +143,8 @@ class MomentCommentWriter {
      * 回复一律挂在一级评论下。点的是某条回复时，parent 改成那条回复所属的一级评论。
      */
     void addComment(CreateMomentCommentCommand command) {
+        // 游客不能评论或回复，在过滤内容和获取动态行锁前拒绝。
+        UserAccountDO author = MomentChecks.requireOperator(accounts.getByUserId(command.getUserId()));
         String content = sensitiveWords.mask(MomentTexts.comment(command.getContent()));
         // 一级评论会改变计数。回复只需保护动态状态，允许多个线程并发回复。
         UserMomentDO moment = command.getParentId() == null ? moments.lockForUpdate(command.getMomentId())
@@ -150,7 +152,6 @@ class MomentCommentWriter {
         if (moment == null || !MomentStatus.COMPLETED.matches(moment.getStatus())) {
             throw new BizException(ErrorCode.NOT_FOUND, "动态不存在");
         }
-        UserAccountDO author = MomentChecks.author(accounts.getByUserId(command.getUserId()));
         Hang hang = hang(moment.getId(), command.getParentId());
         LocalDateTime now = AppClock.now();
         UserMomentCommentDO row = new UserMomentCommentDO();

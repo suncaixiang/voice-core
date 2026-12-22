@@ -4,12 +4,17 @@ import com.voice.common.text.AppClock;
 import com.voice.common.transaction.AfterCommit;
 import com.voice.room.dao.RoomEventTaskMapper;
 import com.voice.room.dataobject.RoomEventTaskDO;
+import com.voice.room.enums.RoomEventType;
+import com.voice.room.enums.RoomInfoField;
 import com.voice.room.enums.RoomRole;
 import jakarta.annotation.Resource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.task.TaskExecutor;
 import org.springframework.stereotype.Service;
+
+import java.util.Arrays;
+import java.util.stream.Collectors;
 
 /**
  * 在业务事务中登记房间通知任务，提交后只向工作线程传递编号。
@@ -33,11 +38,11 @@ class RoomEventPublisher {
     private TaskExecutor worker;
 
     /** 事务只写字段名。异步失败时保留任务，交给定时补偿。 */
-    void changed(String room, String... fields) {
+    void changed(String roomNo, RoomInfoField... fields) {
         var task = new RoomEventTaskDO();
-        task.setRoomNo(room);
-        task.setEventType("ROOM_INFO_CHANGED");
-        task.setChangedFields(String.join(",", fields));
+        task.setRoomNo(roomNo);
+        task.setEventType(RoomEventType.ROOM_INFO_CHANGED.name());
+        task.setChangedFields(Arrays.stream(fields).map(RoomInfoField::getField).collect(Collectors.joining(",")));
         enqueue(task);
     }
 
@@ -46,7 +51,7 @@ class RoomEventPublisher {
         var task = new RoomEventTaskDO();
         task.setRoomNo(room);
         task.setUserId(user);
-        task.setEventType(role == RoomRole.ADMIN ? "ROOM_ADMIN_ADDED" : "ROOM_ADMIN_REMOVED");
+        task.setEventType(RoomEventType.forRole(role).name());
         enqueue(task);
     }
 

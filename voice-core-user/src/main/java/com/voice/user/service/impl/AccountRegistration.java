@@ -18,7 +18,7 @@ import com.voice.user.util.OrdinaryUserIds;
 import org.springframework.stereotype.Component;
 
 /**
- * 在创建账号的原事务内分配用户号，绑定身份并登记 IM 待办。
+ * 分配业务用户号，仅为正式账号绑定身份并登记 IM 待办。
  *
  * @author scx
  */
@@ -76,7 +76,6 @@ class AccountRegistration {
         accounts.insert(account);
         // 关注统计从 0 开始。没有这一行时关注会再插入。
         statistics.insertIgnore(account.getUserId(), AppClock.now());
-        imAccounts.enqueue(account.getUserId());
         return account;
     }
 

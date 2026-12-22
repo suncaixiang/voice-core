@@ -14,6 +14,7 @@ import com.voice.common.error.ErrorCode;
 import com.voice.user.dataobject.UserAccountDO;
 import com.voice.user.dataobject.UserIdentityDO;
 import com.voice.user.enums.AccountStatus;
+import com.voice.user.enums.AccountType;
 import com.voice.user.enums.LoginMethod;
 import com.voice.user.manager.PlatformAvatarImporter;
 import com.voice.user.model.command.RegularAccountCommand;
@@ -135,7 +136,7 @@ public class LoginServiceImpl implements LoginService {
             return;
         }
         presence.invalidateByLogout(account.getUserId());
-        kickIm(account.getUserId(), null);
+        kickIm(account, null);
     }
 
     /**
@@ -149,7 +150,10 @@ public class LoginServiceImpl implements LoginService {
         loginSessions.revoke(account.getUserId());
         presence.invalidateByLogout(account.getUserId());
         accounts.cancel(account.getUserId());
-        imAccounts.removeQuietly(account.getUserId());
+        // 游客没有 IM 账号，注销业务账号即可。
+        if (AccountType.REGULAR.matches(account.getAccountType())) {
+            imAccounts.removeQuietly(account.getUserId());
+        }
     }
 
     /**
@@ -197,14 +201,19 @@ public class LoginServiceImpl implements LoginService {
         LoginSessions.Issued issued = loginSessions.issue(account.getUserId(), client);
         accounts.markLastLoginAt(account.getUserId());
         presence.invalidateByReplace(account.getUserId(), issued.sessionId());
-        kickIm(account.getUserId(), issued.sessionId());
+        kickIm(account, issued.sessionId());
         return new LoginResultBO(issued.accessToken(), issued.refreshToken(), issued.expiresIn(), issued.refreshExpiresIn(), issued.sessionExpiresAt(), account, suggestedCountry(ip));
     }
 
     /**
      * 顶号或退出时踢掉声网连接。失败只记日志，不挡登录。
      */
-    private void kickIm(String userId, String expected) {
+    private void kickIm(UserAccountDO account, String expected) {
+        // 游客只需清理业务在线状态，无需为 IM 复查登录会话。
+        if (!AccountType.REGULAR.matches(account.getAccountType())) {
+            return;
+        }
+        String userId = account.getUserId();
         try {
             // 旧请求延迟到达时，不能再对新设备发起账号级强退。
             if (loginSessions.matchesCurrent(userId, expected)) {

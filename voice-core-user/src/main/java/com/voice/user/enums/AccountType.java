@@ -6,7 +6,7 @@ package com.voice.user.enums;
  * @author scx
  */
 public enum AccountType {
-    /** 游客。创建时确定，升级后不再是游客。 */
+    /** 游客账号。 */
     GUEST,
     /** 普通用户。 */
     REGULAR;

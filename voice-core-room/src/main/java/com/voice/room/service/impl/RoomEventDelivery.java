@@ -11,6 +11,8 @@ import com.voice.room.dao.RoomEventTaskMapper;
 import com.voice.room.dao.RoomInfoMapper;
 import com.voice.room.dataobject.RoomEventTaskDO;
 import com.voice.room.dataobject.RoomInfoDO;
+import com.voice.room.enums.RoomEventType;
+import com.voice.room.enums.RoomInfoField;
 import com.voice.room.enums.RoomMemberOp;
 import com.voice.room.enums.RoomRole;
 import com.voice.room.enums.RoomStatus;
@@ -114,11 +116,11 @@ class RoomEventDelivery {
     private boolean dispatch(RoomEventTaskDO task, LocalDateTime until) {
         var row = rooms.getByRoomNo(task.getRoomNo());
         boolean inactive = row == null || !RoomStatus.ACTIVE.matches(row.getStatus());
-        return switch (task.getEventType()) {
-            case "ROOM_INFO_CHANGED" -> inactive || send(row, task, until);
-            case "ROOM_ADMIN_ADDED" -> inactive || notifyRole(task, RoomRole.ADMIN, until);
-            case "ROOM_ADMIN_REMOVED" -> inactive || notifyRole(task, RoomRole.MEMBER, until);
-            default -> {
+        return switch (RoomEventType.fromName(task.getEventType())) {
+            case ROOM_INFO_CHANGED -> inactive || send(row, task, until);
+            case ROOM_ADMIN_ADDED -> inactive || notifyRole(task, RoomRole.ADMIN, until);
+            case ROOM_ADMIN_REMOVED -> inactive || notifyRole(task, RoomRole.MEMBER, until);
+            case null, default -> {
                 LOG.warn("未识别房间任务 id={}", task.getId());
                 yield false;
             }
@@ -138,44 +140,52 @@ class RoomEventDelivery {
     /** 脚本按当前角色原子判断并广播，角色反转后拒绝旧通知。 */
     void publishRole(String roomNo, String userId, RoomRole role) {
         RoomScripts.run(redis, RoomMemberOp.ADMIN, RoomRedisKeys.channel(presence.pushChannel()),
-                roomNo, userId, role.name());
+                roomNo, userId, role.name(), RoomEventType.forRole(role).name());
     }
 
     /** 只重读允许公开的字段。 */
     private boolean send(RoomInfoDO row, RoomEventTaskDO task, LocalDateTime until) {
         ObjectNode data = json.createObjectNode();
         var names = data.putArray("changedFields");
-        for (String field : task.getChangedFields().split(",")) {
-            names.add(field);
-            data.set(field, json.valueToTree(value(row, field)));
+        for (String name : task.getChangedFields().split(",")) {
+            // 先按公开字段白名单解析，未知字段不能部分投递或删除待办。
+            RoomInfoField field = RoomInfoField.fromField(name);
+            names.add(field.getField());
+            data.set(field.getField(), json.valueToTree(value(row, field)));
         }
         String channel = RoomRedisKeys.channel(presence.pushChannel());
         return AppClock.now().isBefore(until) && RedisScripts.number(redis, INFO, List.of(RoomRedisKeys.BASE), channel,
-                row.getRoomNo(), JsonUtils.write(json, data)) >= 0;
+                row.getRoomNo(), JsonUtils.write(json, data), RoomEventType.ROOM_INFO_CHANGED.name()) >= 0;
     }
 
     /** 显式限定可公开的字段。原图键、密码、操作人等不进入广播。 */
-    private Object value(RoomInfoDO row, String field) {
+    private Object value(RoomInfoDO row, RoomInfoField field) {
         return switch (field) {
-            case "roomName" -> row.getRoomName();
-            case "introduction" -> row.getIntroduction();
-            case "announcement" -> row.getAnnouncement();
-            case "coverUrl" -> storage.publicUrl(RoomViews.forApp(resources, settings, List.of(row)).getFirst().getCoverKey());
-            case "backgroundUrl" -> storage.publicUrl(row.getBackgroundKey());
-            case "backgroundKey" -> row.getBackgroundKey();
+            case ROOM_NAME -> row.getRoomName();
+            case INTRODUCTION -> row.getIntroduction();
+            case ANNOUNCEMENT -> row.getAnnouncement();
+            case COVER_URL -> coverUrl(row);
+            case BACKGROUND_URL -> storage.publicUrl(row.getBackgroundKey());
+            case BACKGROUND_KEY -> row.getBackgroundKey();
             default -> setting(row, field);
         };
     }
 
-    /** 房间设置只推送当前生效值，清空字段保留 JSON null。 */
-    private static Object setting(RoomInfoDO row, String field) {
+    /** 设置类字段取当前生效值，未配置取值规则的字段不能直接发给客户端。 */
+    private static Object setting(RoomInfoDO row, RoomInfoField field) {
         return switch (field) {
-            case "countryCode" -> row.getCountryCode();
-            case "seatCount" -> row.getSeatCount();
-            case "seatMode" -> row.getSeatMode();
-            case "queueMode" -> row.getQueueMode();
-            case "accessType" -> row.getAccessType();
-            default -> throw new IllegalArgumentException("不支持的房间通知字段");
+            case COUNTRY_CODE -> row.getCountryCode();
+            case SEAT_COUNT -> row.getSeatCount();
+            case SEAT_MODE -> row.getSeatMode();
+            case QUEUE_MODE -> row.getQueueMode();
+            case ACCESS_TYPE -> row.getAccessType();
+            default -> throw new IllegalArgumentException("未配置房间通知字段取值");
         };
+    }
+
+    /** 与 App 详情共用审核结果和默认图规则，避免暴露未通过的原图。 */
+    private String coverUrl(RoomInfoDO row) {
+        var view = RoomViews.forApp(resources, settings, List.of(row)).getFirst();
+        return storage.publicUrl(view.getCoverKey());
     }
 }

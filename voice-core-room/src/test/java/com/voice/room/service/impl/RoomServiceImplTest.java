@@ -407,7 +407,10 @@ class RoomServiceImplTest {
     void createRejectsGuest() {
         when(accounts.lockRoomOwner("37261948")).thenReturn(owner(AccountType.GUEST, AccountStatus.NORMAL));
         BizException ex = assertThrows(BizException.class, () -> service.create(command(COVER_KEY)));
-        assertEquals(ErrorCode.PROFILE_INCOMPLETE, ex.errorCode());
+        assertEquals(ErrorCode.GUEST_RESTRICTED, ex.errorCode());
+        // 运营代建时房主是目标用户，沿用原有错误。
+        assertEquals(ErrorCode.PROFILE_INCOMPLETE, assertThrows(BizException.class,
+                () -> service.createByAdmin(command(COVER_KEY), 9L)).errorCode());
     }
 
     @Test

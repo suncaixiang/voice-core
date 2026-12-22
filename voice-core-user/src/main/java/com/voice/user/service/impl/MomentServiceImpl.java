@@ -79,7 +79,7 @@ public class MomentServiceImpl implements MomentService {
         if (content == null && objectKeys.isEmpty()) {
             throw new BizException(ErrorCode.BAD_REQUEST, "请填写文字或上传图片");
         }
-        UserAccountDO author = requireAccount(command.getUserId());
+        UserAccountDO author = MomentChecks.requireOperator(accounts.getByUserId(command.getUserId()));
         LocalDateTime now = AppClock.now();
         UserMomentDO row = new UserMomentDO();
         row.setUserId(author.getUserId());
@@ -147,7 +147,7 @@ public class MomentServiceImpl implements MomentService {
     @Override
     public MomentView get(long id, String viewerUserId, String viewerStatus) {
         UserMomentDO row = visibleMoment(id, viewerUserId);
-        UserAccountDO author = requireAccount(row.getUserId());
+        UserAccountDO author = MomentChecks.author(accounts.getByUserId(row.getUserId()));
         return views.detailView(row, author, images.listByMomentId(id), views.liked(viewerUserId, id),
                 viewerUserId, viewerStatus, views.relationOf(viewerUserId, author.getUserId()));
     }
@@ -189,7 +189,7 @@ public class MomentServiceImpl implements MomentService {
     @Transactional
     public void like(long id, String userId) {
         visibleMoment(id, null);
-        requireAccount(userId);
+        MomentChecks.requireOperator(accounts.getByUserId(userId));
         likeWriter.like(id, userId);
     }
 
@@ -277,12 +277,5 @@ public class MomentServiceImpl implements MomentService {
      */
     private UserMomentDO requireMoment(long id) {
         return MomentChecks.existing(moments.selectById(id));
-    }
-
-    /**
-     * 仍可使用的账号。已注销按不存在处理。
-     */
-    private UserAccountDO requireAccount(String userId) {
-        return MomentChecks.author(accounts.getByUserId(userId));
     }
 }

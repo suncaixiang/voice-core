@@ -4,6 +4,8 @@ import jakarta.annotation.Resource;
 import org.springframework.stereotype.Service;
 import com.voice.room.dao.RoomEventTaskMapper;
 import com.voice.room.dataobject.RoomEventTaskDO;
+import com.voice.room.enums.RoomEventType;
+import com.voice.room.enums.RoomRole;
 import com.voice.room.model.RoomRevocationReady;
 import com.voice.common.transaction.AfterCommit;
 import com.voice.common.text.AppClock;
@@ -47,22 +49,22 @@ public class RoomRemovalService {
         task.setRoomNo(room);
         task.setUserId(user);
         task.setSessionDigest(digest(sid));
-        task.setEventType("ROOM_BLACKLISTED");
+        task.setEventType(RoomEventType.ROOM_BLACKLISTED.name());
         task.setRetryAt(AppClock.now().plusSeconds(5));
         tasks.insert(task);
         // 不在提交回调里再拿连接。清理或线程池失败时保留数据库任务。
         AfterCommit.recoverable(() -> {
             evict(task, sid);
-            worker.execute(() -> tasks.complete(task.getId()));
+            worker.execute(() -> tasks.complete(task.getId(), RoomEventType.ROOM_BLACKLISTED));
         }, ex -> org.slf4j.LoggerFactory.getLogger(getClass()).warn("退房待补偿 id={} type={}",
                         task.getId(), ex.getClass().getSimpleName()));
     }
 
     /** 先完成已提交的强制退房；失败时不能放开准入，否则原会话可能复活。 */
     void finishPending(String room, String user) {
-        for (var task : tasks.removals(room, user)) {
+        for (var task : tasks.listByUserAndType(room, user, RoomEventType.ROOM_BLACKLISTED)) {
             evictOriginal(task);
-            tasks.complete(task.getId());
+            tasks.complete(task.getId(), RoomEventType.ROOM_BLACKLISTED);
         }
     }
 
@@ -79,7 +81,7 @@ public class RoomRemovalService {
         String direct = presence.pushChannel();
         String revocation = RedisScripts.text(redis, BLOCK, List.of(RoomRedisKeys.BASE),
                 RoomRedisKeys.channel(direct), task.getRoomNo(), task.getUserId(), direct,
-                task.isFormerAdmin() ? "ADMIN" : "", sid);
+                task.isFormerAdmin() ? RoomRole.ADMIN.name() : "", sid, RoomEventType.ROOM_BLACKLISTED.name());
         if (revocation != null && !revocation.isEmpty()) {
             events.publishEvent(new RoomRevocationReady(revocation));
         }

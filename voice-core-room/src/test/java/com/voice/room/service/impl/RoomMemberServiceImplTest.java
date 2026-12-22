@@ -81,7 +81,6 @@ class RoomMemberServiceImplTest {
         when(transactions.execute(any())).thenAnswer(i -> ((TransactionCallback<?>) i.getArgument(0)).doInTransaction(null));
         org.mockito.Mockito.doCallRealMethod().when(transactions).executeWithoutResult(any());
         var passwords = new RoomPasswords();
-        ReflectionTestUtils.setField(passwords, "secret", java.util.UUID.randomUUID().toString());
         ReflectionTestUtils.setField(passwordService, "publisher", mock(RoomEventPublisher.class));
         ReflectionTestUtils.setField(passwordService, "history", mock(RoomOperationLogService.class));
         ReflectionTestUtils.setField(admins, "publisher", publisher);

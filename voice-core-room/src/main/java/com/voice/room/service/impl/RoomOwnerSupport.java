@@ -18,8 +18,26 @@ final class RoomOwnerSupport {
     private RoomOwnerSupport() {
     }
 
-    /** 在建房事务中先锁定并校验房主，后续按入口的建房规则查询已有房间。 */
+    /** App 建房时房主就是当前登录人，游客需要专用的操作提示。 */
     static UserAccountDO requireOwner(UserAccountMapper accounts, CreateRoomCommand command) {
+        UserAccountDO owner = lockOwner(accounts, command);
+        if (!AccountType.REGULAR.matches(owner.getAccountType())) {
+            throw new BizException(ErrorCode.GUEST_RESTRICTED);
+        }
+        return owner;
+    }
+
+    /** 运营代建时房主是目标用户，保留原有资格错误。 */
+    static UserAccountDO requireOwnerForAdmin(UserAccountMapper accounts, CreateRoomCommand command) {
+        UserAccountDO owner = lockOwner(accounts, command);
+        if (!AccountType.REGULAR.matches(owner.getAccountType())) {
+            throw new BizException(ErrorCode.PROFILE_INCOMPLETE, "资料未完成，不能创建房间");
+        }
+        return owner;
+    }
+
+    /** 在建房事务中锁定房主，两个入口均要求账号状态正常。 */
+    private static UserAccountDO lockOwner(UserAccountMapper accounts, CreateRoomCommand command) {
         if (command == null) {
             throw new BizException(ErrorCode.BAD_REQUEST);
         }
@@ -27,8 +45,8 @@ final class RoomOwnerSupport {
         if (owner == null) {
             throw new BizException(ErrorCode.UNAUTHORIZED);
         }
-        // 游客、封禁和资料未完成不能当房主，避免未完成资料建出公开房间。
-        if (!AccountType.REGULAR.matches(owner.getAccountType()) || !AccountStatus.NORMAL.matches(owner.getStatus())) {
+        // 锁内核验最新状态，避免用登录快照越过封禁或资料限制。
+        if (!AccountStatus.NORMAL.matches(owner.getStatus())) {
             throw new BizException(ErrorCode.PROFILE_INCOMPLETE, "资料未完成，不能创建房间");
         }
         return owner;

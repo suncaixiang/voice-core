@@ -1,5 +1,6 @@
 package com.voice.room.service.impl;
 
+import com.voice.room.enums.RoomInfoField;
 import com.voice.room.enums.RoomOperationType;
 import com.voice.room.service.RoomBackgroundService;
 import com.voice.room.service.RoomSessionService;
@@ -115,7 +116,7 @@ public class RoomServiceImpl implements RoomService {
     /** 运营可为已解散房间的用户代建。操作账号单独传入，不能由客户端请求指定。 */
     @Override
     public RoomView createByAdmin(CreateRoomCommand command, long adminId) {
-        var owner = RoomOwnerSupport.requireOwner(accounts, command);
+        var owner = RoomOwnerSupport.requireOwnerForAdmin(accounts, command);
         if (rooms.countActiveByOwner(owner.getUserId()) > 0) {
             throw new BizException(ErrorCode.ROOM_EXISTS);
         }
@@ -129,7 +130,7 @@ public class RoomServiceImpl implements RoomService {
 
     /** 创建记录只保留名称及房主，避免写入审核凭证。 */
     private static java.util.Map<String, String> creationData(RoomInfoDO row) {
-        return java.util.Map.of("roomName", row.getRoomName(), "ownerUserId", row.getOwnerUserId());
+        return java.util.Map.of(RoomInfoField.ROOM_NAME.getField(), row.getRoomName(), "ownerUserId", row.getOwnerUserId());
     }
 
     @Override
@@ -232,10 +233,9 @@ public class RoomServiceImpl implements RoomService {
         // 锁定原值再同步，避免把重复写入作为一次房间资料变化。
         for (RoomInfoDO room : rooms.activeByOwner(ownerUserId)) {
             if (!countryCode.equals(room.getCountryCode())) {
-                history.record(room, ownerUserId, RoomOperationType.UPDATE_COUNTRY,
-                        java.util.Collections.singletonMap("countryCode", room.getCountryCode()),
-                        java.util.Map.of("countryCode", countryCode));
-                publisher.changed(room.getRoomNo(), "countryCode");
+                history.recordField(room, ownerUserId, RoomOperationType.UPDATE_COUNTRY,
+                        RoomInfoField.COUNTRY_CODE, room.getCountryCode(), countryCode);
+                publisher.changed(room.getRoomNo(), RoomInfoField.COUNTRY_CODE);
             }
         }
         rooms.updateCountryByOwner(ownerUserId, countryCode);

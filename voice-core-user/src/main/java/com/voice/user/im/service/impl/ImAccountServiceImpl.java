@@ -10,6 +10,7 @@ import com.voice.infrastructure.redis.RedisBatch;
 import com.voice.user.dao.UserAccountMapper;
 import com.voice.user.dataobject.UserAccountDO;
 import com.voice.user.enums.AccountStatus;
+import com.voice.user.enums.AccountType;
 import com.voice.user.im.ImUserIds;
 import com.voice.user.im.dao.UserImAccountMapper;
 import com.voice.user.im.dataobject.UserImAccountDO;
@@ -97,7 +98,7 @@ public class ImAccountServiceImpl implements ImAccountService {
             String userId = row.getUserId();
             if (userId != null) {
                 // 游标锁内只投递，账号锁与远程注册都在工作线程执行。
-                if (!tasks.register(() -> registration.registerRemote(userId))) {
+                if (!tasks.register(() -> registration.retryRegistration(userId))) {
                     return accepted;
                 }
                 sent.incrementAndGet();
@@ -109,16 +110,8 @@ public class ImAccountServiceImpl implements ImAccountService {
 
     @Override
     public ImCredential credential(UserAccountDO account) {
-        requireActive(account);
-        // 声网没配好或远端注册失败，都不能签发还能连上的凭证。
-        if (!chat.ready() || !registration.registerRemote(account.getUserId())) {
-            throw new BizException(ErrorCode.IM_UNAVAILABLE);
-        }
-        UserImAccountDO row = accounts.getByUserId(account.getUserId());
-        // 注册调用返回成功后仍要看落库状态，避免并发把行写成失败后还发 Token。
-        if (row == null || !ImRegisterStatus.REGISTERED.matches(row.getRegisterStatus())) {
-            throw new BizException(ErrorCode.IM_UNAVAILABLE);
-        }
+        requireImAccount(account);
+        UserImAccountDO row = ensureRegistered(account.getUserId());
         Duration ttl = properties.getUserTokenTtl();
         String token = chat.userToken(row.getImUserId(), ttl);
         long expireAt = Instant.now().plusSeconds(AgoraChatTokens.seconds(ttl)).toEpochMilli();
@@ -147,22 +140,31 @@ public class ImAccountServiceImpl implements ImAccountService {
 
     @Override
     public void chatPermission(UserAccountDO account, String targetUserId) {
-        requireActive(account);
+        requireImAccount(account);
         // 封禁已在上面拒绝。剩下未完成资料的账号不能发起私聊。
         if (!AccountStatus.NORMAL.matches(account.getStatus())) {
             throw new BizException(ErrorCode.PROFILE_INCOMPLETE);
         }
         UserAccountDO target = chatSupport.requireChatTarget(account, targetUserId);
+        // 双方资格全部通过后才允许给任一方补注册。
         ensureRegistered(account.getUserId());
         ensureRegistered(target.getUserId());
     }
 
-    @Override
-    public void ensureRegistered(String userId) {
-        // 私聊前双方都要在声网上有号。没配好或注册失败就不能继续。
-        if (!chat.ready() || !registration.registerRemote(userId)) {
+    /** 只为已经通过资格检查的账号补注册，返回签发凭证所需的本地记录。 */
+    private UserImAccountDO ensureRegistered(String userId) {
+        if (!chat.ready()) {
             throw new BizException(ErrorCode.IM_UNAVAILABLE);
         }
+        UserImAccountDO row = accounts.getByUserId(userId);
+        // 正常续签无需抢注册锁。缺行或待注册时，锁内复核后再调用声网。
+        if (row == null || ImRegistration.pending(row)) {
+            row = registration.registerRemote(userId);
+        }
+        if (row == null || !ImRegisterStatus.REGISTERED.matches(row.getRegisterStatus())) {
+            throw new BizException(ErrorCode.IM_UNAVAILABLE);
+        }
+        return row;
     }
 
     @Override
@@ -220,9 +222,9 @@ public class ImAccountServiceImpl implements ImAccountService {
     }
 
     /**
-     * 当前账号必须可登录。
+     * 凭证和私聊只允许有效正式账号，发起私聊另需资料完善。
      */
-    private static void requireActive(UserAccountDO account) {
+    private static void requireImAccount(UserAccountDO account) {
         // 注销和不存在都按未登录，不把注销状态单独暴露。
         if (account == null || account.getId() == null || AccountStatus.CANCELLED.matches(account.getStatus())) {
             throw new BizException(ErrorCode.UNAUTHORIZED);
@@ -230,6 +232,9 @@ public class ImAccountServiceImpl implements ImAccountService {
         // 封禁要单独的错误码，客户端才能提示账号被封。
         if (AccountStatus.BANNED.matches(account.getStatus())) {
             throw new BizException(ErrorCode.BANNED);
+        }
+        if (!AccountType.REGULAR.matches(account.getAccountType())) {
+            throw new BizException(ErrorCode.GUEST_RESTRICTED);
         }
     }
 

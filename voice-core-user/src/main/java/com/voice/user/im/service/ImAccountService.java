@@ -13,9 +13,9 @@ import java.util.List;
  */
 public interface ImAccountService {
     /**
-     * 业务账号刚创建时写入 PENDING。提交后再调声网。重复插入忽略。
+     * 正式账号刚创建时写入 PENDING。提交后再调声网。重复插入忽略。
      *
-     * @param userId user_account.id
+     * @param userId 8 位业务用户号
      */
     void enqueue(String userId);
 
@@ -27,7 +27,7 @@ public interface ImAccountService {
     int flushPending();
 
     /**
-     * 给当前登录账号签发 User Token。未注册时先兜底注册。
+     * 给当前登录的正式账号签发 User Token。未注册时先兜底注册。
      *
      * @param account 当前账号
      * @return App ID、username、Token 和过期毫秒时间
@@ -43,19 +43,12 @@ public interface ImAccountService {
     List<ImProfileView> profiles(List<String> publicUserIds);
 
     /**
-     * 当前账号是否可以和对方开私聊。双方都必须是 NORMAL。允许时保证双方已在声网注册。不允许抛业务错误。
+     * 当前账号是否可以和对方开私聊。双方都必须是正常正式账号。允许时保证双方已在声网注册。不允许抛业务错误。
      *
      * @param account      当前登录账号
      * @param targetUserId 对方 8 位展示号
      */
     void chatPermission(UserAccountDO account, String targetUserId);
-
-    /**
-     * 没有本地行就插入再向声网注册。已 REGISTERED 则跳过。
-     *
-     * @param userId user_account.id
-     */
-    void ensureRegistered(String userId);
 
     /**
      * 强制声网连接下线。失败只记日志。

@@ -15,6 +15,7 @@ import com.voice.common.text.JsonUtils;
 import com.voice.infrastructure.config.RedisConfig;
 import com.voice.infrastructure.redis.RoomRedisKeys;
 import com.voice.room.dataobject.RoomInfoDO;
+import com.voice.room.enums.RoomEventType;
 import com.voice.room.enums.RoomRole;
 import com.voice.room.model.RoomMemberListView;
 import com.voice.room.model.RoomSessionView;
@@ -94,6 +95,41 @@ class RoomMemberStoreTest {
             assertNull(store.sessionStore.currentRoomNo(user.userId(), "login"));
             assertEquals(List.of(), store.roster.members("0123456", 0, 20).list());
             assertFalse(store.roster.admins("0123456").list().getFirst().online());
+        } finally {
+            redis.shutdown();
+        }
+    }
+
+    /** 核对 Lua 的成员、解散事件及 Java 传入的两种角色事件，角色广播不能推进名单版本。 */
+    @Test
+    @EnabledIfSystemProperty(named = "voice.test.redis.port", matches = "[0-9]+")
+    void broadcastsRoomEventTypesInOrder() throws Exception {
+        var redis = localRedis();
+        try {
+            var members = store(redis);
+            String room = "0219938";
+            String user = "88880018";
+            members.roleCache.cacheOwner(room, "10000000");
+            members.accessCache.cacheAccess(room, "OPEN");
+            members.roleCache.cacheAdmins(room, List.of(user));
+            var frames = new java.util.concurrent.LinkedBlockingQueue<String>();
+            redis.getTopic(RoomRedisKeys.channel(members.presence.pushChannel())).addListener(String.class,
+                    (channel, body) -> frames.add(body));
+            enter(members, room, user);
+            var version = redis.getAtomicLong(RoomRedisKeys.BASE + room + ":memberVersion");
+            long before = version.get();
+            members.delivery.publishRole(room, user, RoomRole.ADMIN);
+            members.roleCache.cacheAdmins(room, List.of());
+            members.delivery.publishRole(room, user, RoomRole.MEMBER);
+            assertEquals(before, version.get());
+            members.sessionStore.leave(new RoomSessionCommand(room, user, "device", room + user, "REGULAR", "NORMAL"));
+            members.cleanupStore.close(room);
+            for (RoomEventType expected : List.of(RoomEventType.ROOM_MEMBER_JOINED, RoomEventType.ROOM_ADMIN_ADDED,
+                    RoomEventType.ROOM_ADMIN_REMOVED, RoomEventType.ROOM_MEMBER_LEFT, RoomEventType.ROOM_DISSOLVED)) {
+                String body = frames.poll(3, java.util.concurrent.TimeUnit.SECONDS);
+                org.junit.jupiter.api.Assertions.assertNotNull(body, expected.name());
+                assertEquals(expected.name(), json.readTree(body).path("eventType").asText());
+            }
         } finally {
             redis.shutdown();
         }
@@ -441,7 +477,7 @@ class RoomMemberStoreTest {
     /** 清理补偿只认原会话。即时撤权携带的任务键必须已经写入 Redis。 */
     @Test
     @EnabledIfSystemProperty(named = "voice.test.redis.port", matches = "[0-9]+")
-    void removalRetryNeverKicksNewSession() {
+    void removalRetryNeverKicksNewSession() throws Exception {
         var redis = localRedis();
         try {
             var members = store(redis);
@@ -463,9 +499,18 @@ class RoomMemberStoreTest {
                 call.getArgument(0, RoomEventTaskDO.class).setId(41L);
                 return null;
             }).when(tasks).insert(Mockito.any());
+            var direct = new java.util.concurrent.CompletableFuture<String>();
+            redis.getTopic(members.presence.pushChannel()).addListener(String.class, (channel, body) -> direct.complete(body));
             removal.enqueue(number, user, members.snapshots.onlineSession(number, user));
+            String frame = direct.get(3, java.util.concurrent.TimeUnit.SECONDS);
+            assertTrue(frame.startsWith(user + "|"));
+            var payload = json.readTree(frame.substring(user.length() + 1));
+            assertEquals("ROOM_BLACKLISTED", payload.path("eventType").asText());
+            assertEquals(number + user, payload.path("data").path("sessionId").asText());
             var task = org.mockito.ArgumentCaptor.forClass(RoomEventTaskDO.class);
             Mockito.verify(tasks).insert(task.capture());
+            assertEquals(RoomEventType.ROOM_BLACKLISTED.name(), task.getValue().getEventType());
+            Mockito.verify(tasks).complete(41L, RoomEventType.ROOM_BLACKLISTED);
             var event = org.mockito.ArgumentCaptor.forClass(RoomRevocationReady.class);
             Mockito.verify(events).publishEvent(event.capture());
             assertTrue(redis.getScoredSortedSet(RoomRedisKeys.BASE + "heartbeat:revoke").contains(event.getValue().task()));
@@ -494,9 +539,27 @@ class RoomMemberStoreTest {
             room.setSeatCount(12);
             room.setPasswordHash("secret");
             room.setCoverKey("private");
+            room.setRoomName("Night");
+            room.setIntroduction("hello");
+            room.setBackgroundKey("blue");
+            room.setCountryCode("SA");
+            room.setSeatMode("QUEUE");
+            room.setQueueMode("MANUAL");
+            room.setAccessType("PASSWORD");
             var rooms = Mockito.mock(RoomInfoMapper.class);
             Mockito.when(rooms.getByRoomNo(number)).thenReturn(room);
             var publisher = new RoomEventDelivery();
+            // 未通过审核的原图必须替换为运营默认图。背景图的键和地址都允许公开。
+            var settings = Mockito.mock(com.voice.room.service.RoomSettingService.class);
+            var defaults = new com.voice.room.model.RoomSetting();
+            defaults.setDefaultRoomCoverKey("public");
+            Mockito.when(settings.cached()).thenReturn(defaults);
+            var storage = Mockito.mock(com.voice.infrastructure.media.MediaStorageService.class);
+            Mockito.when(storage.publicUrl("public")).thenReturn("https://cdn.example.invalid/public");
+            Mockito.when(storage.publicUrl("blue")).thenReturn("https://cdn.example.invalid/blue");
+            ReflectionTestUtils.setField(publisher, "resources", Mockito.mock(com.voice.user.service.MediaResourceService.class));
+            ReflectionTestUtils.setField(publisher, "settings", settings);
+            ReflectionTestUtils.setField(publisher, "storage", storage);
             var tasks = Mockito.mock(RoomEventTaskMapper.class);
             var presence = Mockito.mock(UserPresenceService.class);
             Mockito.when(presence.pushChannel()).thenReturn("delta-test");
@@ -511,7 +574,9 @@ class RoomMemberStoreTest {
             task.setEventType("ROOM_INFO_CHANGED");
             Mockito.when(tasks.claim(Mockito.eq(15L), Mockito.any(), Mockito.any())).thenReturn(1, 1, 0);
             Mockito.when(tasks.owned(Mockito.eq(15L), Mockito.any())).thenReturn(task);
-            task.setChangedFields("announcement,seatCount");
+            var fields = List.of("announcement", "seatCount", "roomName", "introduction", "coverUrl", "backgroundKey",
+                    "backgroundUrl", "countryCode", "seatMode", "queueMode", "accessType");
+            task.setChangedFields(String.join(",", fields));
             redis.getMap(RoomRedisKeys.members(number)).put("12345678", "member");
             publisher.publish(15L);
             Mockito.verify(tasks, Mockito.never()).completeOwned(Mockito.anyLong(), Mockito.any());
@@ -519,7 +584,19 @@ class RoomMemberStoreTest {
             redis.getTopic(RoomRedisKeys.channel("delta-test")).addListener(String.class,
                     (channel, body) -> received.complete(body));
             publisher.publish(15L);
-            var data = json.readTree(received.get(3, java.util.concurrent.TimeUnit.SECONDS)).path("data");
+            var frame = json.readTree(received.get(3, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals("ROOM_INFO_CHANGED", frame.path("eventType").asText());
+            var data = frame.path("data");
+            assertEquals(json.valueToTree(fields), data.path("changedFields"));
+            assertEquals("Night", data.path("roomName").asText());
+            assertEquals("hello", data.path("introduction").asText());
+            assertEquals("https://cdn.example.invalid/public", data.path("coverUrl").asText());
+            assertEquals("blue", data.path("backgroundKey").asText());
+            assertEquals("https://cdn.example.invalid/blue", data.path("backgroundUrl").asText());
+            assertEquals("SA", data.path("countryCode").asText());
+            assertEquals("QUEUE", data.path("seatMode").asText());
+            assertEquals("MANUAL", data.path("queueMode").asText());
+            assertEquals("PASSWORD", data.path("accessType").asText());
             assertTrue(data.path("announcement").isNull());
             assertEquals(12, data.path("seatCount").asInt());
             assertFalse(data.has("passwordHash"));

@@ -10,6 +10,7 @@ import com.voice.user.dao.UserFollowMapper;
 import com.voice.user.dataobject.UserAccountDO;
 import com.voice.user.dataobject.UserFollowDO;
 import com.voice.user.enums.AccountStatus;
+import com.voice.user.enums.AccountType;
 import com.voice.user.enums.RedDotType;
 import com.voice.user.enums.UserRelationStatus;
 import com.voice.user.model.RedDotSnapshot;
@@ -382,9 +383,15 @@ public class UserRelationServiceImpl implements UserRelationService {
     /** 发起人可以知道本人封禁或资料不全的具体原因。 */
     private static UserAccountDO requireFollower(UserAccountDO account) {
         requirePresent(account);
+        if (AccountStatus.BANNED.matches(account.getStatus())) {
+            throw new BizException(ErrorCode.BANNED);
+        }
+        // 游客也有 NORMAL 状态，发起关注需另行确认账号类型。
+        if (!AccountType.REGULAR.matches(account.getAccountType())) {
+            throw new BizException(ErrorCode.GUEST_RESTRICTED);
+        }
         if (!AccountStatus.NORMAL.matches(account.getStatus())) {
-            throw new BizException(AccountStatus.BANNED.matches(account.getStatus())
-                    ? ErrorCode.BANNED : ErrorCode.PROFILE_INCOMPLETE);
+            throw new BizException(ErrorCode.PROFILE_INCOMPLETE);
         }
         return account;
     }
@@ -392,7 +399,8 @@ public class UserRelationServiceImpl implements UserRelationService {
     /** 不向操作人披露其他账号不可关注的具体原因。 */
     private static UserAccountDO requireFollowTarget(UserAccountDO account) {
         requirePresent(account);
-        if (!AccountStatus.NORMAL.matches(account.getStatus())) {
+        // 双向关注会自动建立好友关系，目标也必须是正常正式账号。
+        if (!AccountType.REGULAR.matches(account.getAccountType()) || !AccountStatus.NORMAL.matches(account.getStatus())) {
             throw new BizException(ErrorCode.TARGET_USER_UNAVAILABLE);
         }
         return account;

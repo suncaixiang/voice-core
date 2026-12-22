@@ -183,6 +183,9 @@ class AccountWriteConcurrencyTest {
         var ids = java.util.List.of("10000005");
         var author = accounts.listMomentProfiles(ids).getFirst();
         assertEquals("one", author.getNickname());
+        assertEquals("REGULAR", author.getAccountType());
+        assertEquals("REGULAR", accounts.listOnlineProfiles(ids).getFirst().getAccountType());
+        assertEquals("REGULAR", accounts.lockRelationAccount("10000005").getAccountType());
         org.junit.jupiter.api.Assertions.assertNull(author.getRegisterIp());
         assertEquals("REGULAR", accounts.listMemberProfiles(ids).getFirst().getAccountType());
         org.junit.jupiter.api.Assertions.assertNull(accounts.loginStatus("10000006"));

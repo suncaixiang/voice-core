@@ -8,6 +8,7 @@ import com.voice.infrastructure.agora.model.AgoraChatUser;
 import com.voice.user.dao.UserAccountMapper;
 import com.voice.user.dataobject.UserAccountDO;
 import com.voice.user.enums.AccountStatus;
+import com.voice.user.enums.AccountType;
 import com.voice.user.im.dao.UserImAccountMapper;
 import com.voice.user.im.dataobject.UserImAccountDO;
 import com.voice.user.im.enums.ImRegisterStatus;
@@ -22,6 +23,7 @@ import java.time.Duration;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -32,6 +34,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -47,12 +50,15 @@ class ImAccountServiceImplTest {
     @org.junit.jupiter.api.BeforeEach
     void captureTasks() {
         var tasks = org.mockito.Mockito.mock(com.voice.user.manager.CommittedTasks.class);
+        when(tasks.registrationCapacity()).thenReturn(100);
         org.springframework.test.util.ReflectionTestUtils.setField(service, "tasks", tasks);
         org.mockito.Mockito.doAnswer(call -> pending.add(call.getArgument(0)))
                 .when(tasks).register(org.mockito.ArgumentMatchers.any());
     }
 
     private final UserImAccountMapper accounts = mock(UserImAccountMapper.class);
+    /** 注册锁与定时任务共享的客户端。 */
+    private final org.redisson.api.RedissonClient redis = mock(org.redisson.api.RedissonClient.class);
     private final UserAccountMapper users = mock(UserAccountMapper.class);
     private final AgoraChatClient chat = mock(AgoraChatClient.class);
     private final AgoraChatProperties properties = new AgoraChatProperties();
@@ -65,11 +71,12 @@ class ImAccountServiceImplTest {
     @BeforeEach
     void inject() {
         properties.setUserTokenTtl(Duration.ofHours(24));
-        var redis = mock(org.redisson.api.RedissonClient.class);
         var lock = mock(org.redisson.api.RLock.class);
         when(redis.getLock(any(String.class))).thenReturn(lock);
         when(lock.tryLock()).thenReturn(true);
+        ReflectionTestUtils.setField(service, "redis", redis);
         ReflectionTestUtils.setField(registration, "redis", redis);
+        ReflectionTestUtils.setField(registration, "users", users);
         ReflectionTestUtils.setField(registration, "accounts", accounts);
         ReflectionTestUtils.setField(chatSupport, "users", users);
         ReflectionTestUtils.setField(registration, "chat", chat);
@@ -114,7 +121,7 @@ class ImAccountServiceImplTest {
     @Test
     void registeredRowIsNotOverwritten() {
         when(accounts.getByUserId("37261948")).thenReturn(registered("uuid-keep"));
-        assertTrue(registration.registerRemote("37261948"));
+        assertEquals(ImRegisterStatus.REGISTERED.name(), registration.registerRemote("37261948").getRegisterStatus());
         verify(chat, never()).register(any());
         verify(accounts, never()).markRegistered(anyLong(), any(), any());
     }
@@ -129,7 +136,7 @@ class ImAccountServiceImplTest {
             row.setProviderUuid("uuid-2");
             return 1;
         });
-        assertTrue(registration.registerRemote("37261948"));
+        assertEquals(ImRegisterStatus.REGISTERED.name(), registration.registerRemote("37261948").getRegisterStatus());
         verify(accounts).markRegistered(eq(1L), eq("uuid-2"), any());
     }
 
@@ -137,7 +144,7 @@ class ImAccountServiceImplTest {
     void registerFailureMarksFailed() {
         when(accounts.getByUserId("37261948")).thenReturn(pending());
         when(chat.register("u37261948")).thenThrow(new BizException(ErrorCode.IM_UNAVAILABLE));
-        assertEquals(false, registration.registerRemote("37261948"));
+        assertNull(registration.registerRemote("37261948"));
         verify(accounts).markFailed(1L);
         verify(accounts, never()).markRegistered(anyLong(), any(), any());
     }
@@ -151,6 +158,8 @@ class ImAccountServiceImplTest {
         assertEquals("user-token", issued.token());
         assertTrue(issued.expireAt() > System.currentTimeMillis());
         verify(chat).userToken("u37261948", Duration.ofHours(24));
+        verify(accounts).getByUserId("37261948");
+        verifyNoInteractions(redis, users);
         verify(chat, never()).register(any());
     }
 
@@ -172,6 +181,98 @@ class ImAccountServiceImplTest {
         when(chat.ready()).thenReturn(false);
         BizException ex = assertThrows(BizException.class, () -> service.credential(account(AccountStatus.NORMAL)));
         assertEquals(ErrorCode.IM_UNAVAILABLE, ex.errorCode());
+    }
+
+    /** 游客不能通过已有 IM 记录换取凭证，也不能触发双方注册。 */
+    @Test
+    void guestCannotSignOrStartChat() {
+        var guest = account(AccountStatus.NORMAL);
+        guest.setAccountType(AccountType.GUEST.name());
+        assertEquals(ErrorCode.GUEST_RESTRICTED, assertThrows(BizException.class,
+                () -> service.credential(guest)).errorCode());
+        assertEquals(ErrorCode.GUEST_RESTRICTED, assertThrows(BizException.class,
+                () -> service.chatPermission(guest, "18392047")).errorCode());
+        verifyNoInteractions(accounts, users, redis, chat);
+    }
+
+    /** 对方是游客时，连发起人也不能提前补注册。 */
+    @Test
+    void guestTargetStopsBothRegistrations() {
+        var guest = peer(AccountStatus.NORMAL);
+        guest.setAccountType(AccountType.GUEST.name());
+        when(users.getByUserId("18392047")).thenReturn(guest);
+        assertEquals(ErrorCode.TARGET_USER_UNAVAILABLE, assertThrows(BizException.class,
+                () -> service.chatPermission(account(AccountStatus.NORMAL), "18392047")).errorCode());
+        verifyNoInteractions(accounts, redis, chat);
+    }
+
+    /** 扫描只投递任务，工作线程单条查账号。即使声网尚未就绪也要终止游客补偿。 */
+    @Test
+    void guestCheckRunsInWorkerForPendingAndFailed() {
+        var first = pending();
+        var second = pendingPeer();
+        second.setRegisterStatus(ImRegisterStatus.FAILED.name());
+        var guest = account(AccountStatus.NORMAL);
+        guest.setAccountType(AccountType.GUEST.name());
+        when(redis.getAtomicLong(any(String.class))).thenReturn(mock(org.redisson.api.RAtomicLong.class));
+        when(accounts.listUnregisteredAfter(0L, 100)).thenReturn(List.of(first, second));
+        when(accounts.getByUserId(first.getUserId())).thenReturn(first);
+        when(accounts.getByUserId(second.getUserId())).thenReturn(second);
+        when(users.getByUserId(any())).thenReturn(guest);
+        when(chat.ready()).thenReturn(false);
+        assertEquals(2, service.flushPending());
+        verifyNoInteractions(users);
+        pending.remove().run();
+        verify(users).getByUserId(first.getUserId());
+        verify(users, never()).getByUserId(second.getUserId());
+        verify(accounts).markGuestSkipped(first.getId());
+        pending.remove().run();
+        verify(users).getByUserId(second.getUserId());
+        verify(accounts).markGuestSkipped(second.getId());
+        verify(chat, never()).register(any());
+    }
+
+    /** 已删除或已终止的记录不能被迟到的补偿重新创建或注册。 */
+    @Test
+    void staleTasksDoNotReviveMissingOrFinishedRows() {
+        var skipped = pending();
+        skipped.setRegisterStatus(ImRegisterStatus.SKIPPED_GUEST.name());
+        when(accounts.getByUserId("37261948")).thenReturn(null, registered("ok"), skipped);
+        registration.retryRegistration("37261948");
+        registration.retryRegistration("37261948");
+        registration.retryRegistration("37261948");
+        assertThrows(BizException.class, () -> service.credential(account(AccountStatus.NORMAL)));
+        verify(accounts, never()).insert(isA(UserImAccountDO.class));
+        verifyNoInteractions(users);
+        verify(chat, never()).register(any());
+        verify(chat, never()).userToken(any(), any());
+    }
+
+    /** 只有确认是正式账号才尝试远程注册，缺失和未知类型均不误标游客。 */
+    @Test
+    void retryNeedsKnownRegularAccount() {
+        var unknown = account(AccountStatus.NORMAL);
+        unknown.setAccountType(null);
+        when(accounts.getByUserId("37261948")).thenReturn(pending());
+        when(users.getByUserId("37261948")).thenReturn(null, unknown, account(AccountStatus.NORMAL));
+        registration.retryRegistration("37261948");
+        registration.retryRegistration("37261948");
+        verifyNoInteractions(chat);
+        when(chat.register("u37261948")).thenReturn(new AgoraChatUser("u37261948", "uuid", true));
+        registration.retryRegistration("37261948");
+        verify(accounts).markRegistered(eq(1L), eq("uuid"), any());
+        verify(accounts, never()).markGuestSkipped(anyLong());
+    }
+
+    /** 资料查询允许混合用户号，游客同样展示，且不访问声网或注册表。 */
+    @Test
+    void profilesReturnGuestsAndRegularAccounts() {
+        var guest = peer(AccountStatus.NORMAL);
+        guest.setAccountType(AccountType.GUEST.name());
+        var ids = List.of("37261948", guest.getUserId());
+        when(users.listByUserIds(ids)).thenReturn(List.of(account(AccountStatus.NORMAL), guest));
+        assertEquals(List.of("u37261948", "u18392047"), service.profiles(ids).stream().map(ImProfileView::imUserId).toList());
+        verifyNoInteractions(accounts, redis, chat);
     }
 
     @Test
@@ -342,6 +443,7 @@ class ImAccountServiceImplTest {
         UserAccountDO account = new UserAccountDO();
         account.setId(9L);
         account.setUserId("37261948");
+        account.setAccountType(AccountType.REGULAR.name());
         account.setStatus(status.name());
         return account;
     }
@@ -368,6 +470,7 @@ class ImAccountServiceImplTest {
         account.setUserId("18392047");
         account.setNickname("Sam");
         account.setAvatarKey("b.png");
+        account.setAccountType(AccountType.REGULAR.name());
         account.setStatus(status.name());
         return account;
     }

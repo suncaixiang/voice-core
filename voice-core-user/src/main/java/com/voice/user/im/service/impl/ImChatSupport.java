@@ -5,6 +5,7 @@ import com.voice.common.error.ErrorCode;
 import com.voice.user.dao.UserAccountMapper;
 import com.voice.user.dataobject.UserAccountDO;
 import com.voice.user.enums.AccountStatus;
+import com.voice.user.enums.AccountType;
 import jakarta.annotation.Resource;
 import org.springframework.stereotype.Component;
 
@@ -21,7 +22,7 @@ public class ImChatSupport {
     private UserAccountMapper users;
 
     /**
-     * 对方 8 位号合法、不是自己，且必须是 NORMAL。注销当不存在。
+     * 对方 8 位号合法、不是自己，且必须是正常正式账号。注销当不存在。
      * 对方封禁或资料未完成都按不可私聊，不把对方状态暴露给发起者。
      */
     UserAccountDO requireChatTarget(UserAccountDO account, String targetUserId) {
@@ -30,14 +31,20 @@ public class ImChatSupport {
         if (userId.equals(account.getUserId())) {
             throw new BizException(ErrorCode.BAD_REQUEST, "不能和自己私聊");
         }
+        UserAccountDO target = findTarget(userId);
+        // 双方资格确认前不触发补注册，也不向发起人披露对方不可私聊的具体原因。
+        if (!AccountType.REGULAR.matches(target.getAccountType()) || !AccountStatus.NORMAL.matches(target.getStatus())) {
+            throw new BizException(ErrorCode.TARGET_USER_UNAVAILABLE);
+        }
+        return target;
+    }
+
+    /** 根据展示号查找对方，已注销账号与不存在的账号统一返回未找到。 */
+    private UserAccountDO findTarget(String userId) {
         UserAccountDO target = users.getByUserId(userId);
         // 注销账号仍占用户号，对发起者按不存在，避免还能点进已注销的人。
         if (target == null || target.getId() == null || AccountStatus.CANCELLED.matches(target.getStatus())) {
             throw new BizException(ErrorCode.NOT_FOUND);
-        }
-        // 封禁和资料未完成都不暴露具体状态，统一按对方不可私聊。
-        if (!AccountStatus.NORMAL.matches(target.getStatus())) {
-            throw new BizException(ErrorCode.TARGET_USER_UNAVAILABLE);
         }
         return target;
     }

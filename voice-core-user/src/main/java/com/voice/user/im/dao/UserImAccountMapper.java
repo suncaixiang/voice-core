@@ -62,4 +62,13 @@ public interface UserImAccountMapper extends BaseMapper<UserImAccountDO> {
               AND register_status IN ('PENDING', 'FAILED')
             """)
     int markFailed(@Param("id") long id);
+
+    /** 只有待补偿记录才能标记游客跳过，避免覆盖已注册的结果。 */
+    @Update("""
+            UPDATE user_im_account
+            SET register_status = 'SKIPPED_GUEST'
+            WHERE id = #{id}
+              AND register_status IN ('PENDING', 'FAILED')
+            """)
+    int markGuestSkipped(@Param("id") long id);
 }

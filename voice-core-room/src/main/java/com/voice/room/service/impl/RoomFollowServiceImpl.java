@@ -110,7 +110,7 @@ public class RoomFollowServiceImpl implements RoomFollowService {
     }
 
     /**
-     * 只有资料完成的普通用户能新关注。封禁走 40301，其余不合格走 40310。
+     * 区分账号封禁、游客限制和资料未完成，便于客户端分别提示。
      *
      * @param userId 8 位用户号
      * @return 可关注的账号
@@ -121,19 +121,12 @@ public class RoomFollowServiceImpl implements RoomFollowService {
         if (AccountStatus.BANNED.matches(account.getStatus())) {
             throw new BizException(ErrorCode.BANNED);
         }
-        // 游客和资料未完成不能新关注，避免未完成账号产生关注边。
-        if (!regularNormal(account)) {
+        if (!AccountType.REGULAR.matches(account.getAccountType())) {
+            throw new BizException(ErrorCode.GUEST_RESTRICTED);
+        }
+        if (!AccountStatus.NORMAL.matches(account.getStatus())) {
             throw new BizException(ErrorCode.PROFILE_INCOMPLETE);
         }
         return account;
     }
-
-    /**
-     * 与创建房间同一套资格：普通用户且资料完成。
-     */
-    private static boolean regularNormal(UserAccountDO account) {
-        return AccountType.REGULAR.matches(account.getAccountType())
-                && AccountStatus.NORMAL.matches(account.getStatus());
-    }
-
 }

@@ -24,7 +24,7 @@ SELECT user_id, 0, 0, 0, CURRENT_TIMESTAMP(3) FROM user_account;
 
 客户端字段和错误码见 [`voice-app` 的 relation.md](../../voice-app/voice-app-web/docs/relation.md)。
 
-新关注：双方都必须是 `NORMAL`。封禁、注销、资料未完成都不能发起，也不能被新关注。注销对方返回 404；封禁或未完成对方返回 40306；自己封禁返回 40301，自己未完成返回 40310。再校验关注上限；若对方已关注自己则再校验双方好友上限。上限读 `UserSettingService.cached()`。
+新关注要求双方都是 `REGULAR` 且状态为 `NORMAL`，锁定双方账号后复核。自己是游客返回 `40316`，封禁返回 `40301`，未完成资料返回 `40310`。目标已注销返回 404，游客、封禁或资料未完成统一返回 `40306`。再校验关注上限；若对方已关注自己则再校验双方好友上限。上限读 `UserSettingService.cached()`。
 
 已关注：幂等返回，不写流水、不改数量、不写红点、不写 Outbox。
 

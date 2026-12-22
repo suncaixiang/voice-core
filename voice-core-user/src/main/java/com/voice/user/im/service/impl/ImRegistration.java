@@ -4,6 +4,8 @@ import com.voice.common.text.AppClock;
 import com.voice.infrastructure.agora.AgoraChatClient;
 import com.voice.infrastructure.agora.model.AgoraChatUser;
 import com.voice.infrastructure.redis.DistributedLockExecutor;
+import com.voice.user.dao.UserAccountMapper;
+import com.voice.user.enums.AccountType;
 import com.voice.user.im.ImUserIds;
 import com.voice.user.im.dao.UserImAccountMapper;
 import com.voice.user.im.dataobject.UserImAccountDO;
@@ -23,6 +25,11 @@ import org.springframework.stereotype.Component;
 class ImRegistration {
     /** 注册失败只打 username。 */
     private static final Logger LOG = LoggerFactory.getLogger(ImRegistration.class);
+    /** 即时注册和定时补偿按同一用户号互斥。 */
+    private static final String LOCK_PREFIX = "voice:im:register:user:";
+    /** 仅在工作线程执行单条补偿时读取业务账号。 */
+    @Resource
+    private UserAccountMapper users;
 
     /** 本地 IM 账号。 */
     @Resource
@@ -58,54 +65,68 @@ class ImRegistration {
         }
     }
 
-    /**
-     * 本地没有行就先插 PENDING。远端成功则写 uuid。
-     *
-     * @return 已经 REGISTERED
-     */
-    boolean registerRemote(String userId) {
-        // 凭证和定时补偿共用用户锁，争用时只能读已有注册结果。
-        return DistributedLockExecutor.tryExecute(redis, "voice:im:register:user:" + userId,
-                () -> registerLocked(userId), () -> registered(accounts.getByUserId(userId)));
+    /** 已通过正式账号校验的入口可补建本地记录。争用时只读对方已提交的结果。 */
+    UserImAccountDO registerRemote(String userId) {
+        return DistributedLockExecutor.tryExecute(redis, LOCK_PREFIX + userId, () -> {
+            // 等待锁期间可能已经注册或终止，不能重复调用声网。
+            UserImAccountDO row = insertPending(userId);
+            return row != null && pending(row) ? saveRemote(row) : row;
+        }, () -> accounts.getByUserId(userId));
     }
 
-    /** 持有目标账号的注册锁时执行。 */
-    private boolean registerLocked(String userId) {
-        UserImAccountDO row = insertPending(userId);
-        // 已经注册就不再打声网。声网没配好时只留 PENDING，等定时任务补。
-        if (registered(row) || !chat.ready()) {
-            return registered(row);
+    /** 执行单条补偿，已删除或已终止的任务不再补建。 */
+    void retryRegistration(String userId) {
+        DistributedLockExecutor.tryExecute(redis, LOCK_PREFIX + userId, () -> {
+            UserImAccountDO row = accounts.getByUserId(userId);
+            if (row != null && pending(row)) {
+                retryLocked(row);
+            }
+            return null;
+        }, () -> null);
+    }
+
+    /** 补偿任务只有用户号，持锁后再读取该用户当前的账号类型。 */
+    private void retryLocked(UserImAccountDO row) {
+        var account = users.getByUserId(row.getUserId());
+        if (account == null) {
+            LOG.warn("IM 补偿未找到业务账号 userId={}", row.getUserId());
+            return;
         }
-        return saveRemote(userId, row);
+        // 游客无需等声网配置就绪，终止状态同时记录了跳过原因。
+        if (AccountType.GUEST.matches(account.getAccountType())) {
+            accounts.markGuestSkipped(row.getId());
+            return;
+        }
+        if (!AccountType.REGULAR.matches(account.getAccountType())) {
+            LOG.warn("IM 补偿账号类型异常 userId={}", row.getUserId());
+            return;
+        }
+        saveRemote(row);
     }
 
-    /**
-     * 调声网注册并回写本地。
-     */
-    private boolean saveRemote(String userId, UserImAccountDO row) {
-        String username = row == null ? ImUserIds.of(userId) : row.getImUserId();
+    /** 与补偿扫描的可执行状态保持一致，终止或未知状态均不执行注册。 */
+    static boolean pending(UserImAccountDO row) {
+        return ImRegisterStatus.PENDING.matches(row.getRegisterStatus())
+                || ImRegisterStatus.FAILED.matches(row.getRegisterStatus());
+    }
+
+    /** 调声网注册，凭证只使用本地已确认的结果。 */
+    private UserImAccountDO saveRemote(UserImAccountDO row) {
+        // 配置未就绪时留给后续补偿，禁止发起无效的远程调用。
+        if (!chat.ready()) {
+            return row;
+        }
+        String username = row.getImUserId();
         try {
             AgoraChatUser remote = chat.register(username);
             String uuid = remote == null || remote.uuid() == null ? "" : remote.uuid();
-            // 没有本地主键就无法回写，只能靠再读确认是否已经是 REGISTERED。
-            if (row != null && row.getId() != null) {
-                accounts.markRegistered(row.getId(), uuid, AppClock.now());
-            }
-            return registered(accounts.getByUserId(userId));
+            accounts.markRegistered(row.getId(), uuid, AppClock.now());
+            return accounts.getByUserId(row.getUserId());
         } catch (RuntimeException ex) {
-            // 远端失败把行标成 FAILED，定时任务才会再扫到，不能停在 PENDING 被漏掉。
-            if (row != null && row.getId() != null) {
-                accounts.markFailed(row.getId());
-            }
+            // 远端或回写失败后仍可补偿，条件更新不能覆盖其他线程已提交的状态。
+            accounts.markFailed(row.getId());
             LOG.warn("声网 Chat 注册失败 username={}", username);
-            return false;
+            return null;
         }
-    }
-
-    /**
-     * 本地已经是 REGISTERED。
-     */
-    private static boolean registered(UserImAccountDO row) {
-        return row != null && ImRegisterStatus.REGISTERED.matches(row.getRegisterStatus());
     }
 }

@@ -12,6 +12,7 @@ import com.voice.user.dataobject.UserAccountDO;
 import com.voice.user.dataobject.UserFollowRecordDO;
 import com.voice.user.dataobject.UserStatisticsDO;
 import com.voice.user.enums.AccountStatus;
+import com.voice.user.enums.AccountType;
 import com.voice.user.enums.FollowRecordType;
 import com.voice.user.enums.OutboxFrameType;
 import com.voice.user.enums.RedDotType;
@@ -86,6 +87,33 @@ class UserRelationServiceImplTest {
         when(follows.insertEdge(anyString(), anyString(), any())).thenReturn(1);
         when(redDots.markUnread(anyString(), any())).thenAnswer(invocation ->
                 RedDotSnapshot.of(invocation.getArgument(1), 1L, 0L));
+    }
+
+    /** 两个方向均在写入前拒绝，不能建立互关或产生任何统计与通知。 */
+    @Test
+    void guestCannotFollowOrBeFollowed() {
+        var guest = account(1L, "11111111", AccountStatus.NORMAL);
+        guest.setAccountType(AccountType.GUEST.name());
+        when(accounts.getByUserId("11111111")).thenReturn(guest);
+        assertEquals(ErrorCode.GUEST_RESTRICTED, assertThrows(BizException.class,
+                () -> relations.follow("11111111", "22222222")).errorCode());
+        assertEquals(ErrorCode.TARGET_USER_UNAVAILABLE, assertThrows(BizException.class,
+                () -> relations.follow("22222222", "11111111")).errorCode());
+        verify(accounts, never()).lockRelationAccount(any());
+        verifyNoInteractions(follows, records, statistics, redDots, outbox);
+    }
+
+    /** 锁内取到游客时不沿用加锁之前的资格。 */
+    @Test
+    void recheckGuestTypeOnBothLockedAccounts() {
+        var guest = account(1L, "11111111", AccountStatus.NORMAL);
+        guest.setAccountType(AccountType.GUEST.name());
+        when(accounts.lockRelationAccount("11111111")).thenReturn(guest);
+        assertEquals(ErrorCode.GUEST_RESTRICTED, assertThrows(BizException.class,
+                () -> relations.follow("11111111", "22222222")).errorCode());
+        assertEquals(ErrorCode.TARGET_USER_UNAVAILABLE, assertThrows(BizException.class,
+                () -> relations.follow("22222222", "11111111")).errorCode());
+        verifyNoInteractions(follows, records, statistics, redDots, outbox);
     }
 
     @Test
@@ -397,6 +425,7 @@ class UserRelationServiceImplTest {
         UserAccountDO account = new UserAccountDO();
         account.setId(id);
         account.setUserId(userId);
+        account.setAccountType(AccountType.REGULAR.name());
         account.setStatus(status.name());
         return account;
     }
