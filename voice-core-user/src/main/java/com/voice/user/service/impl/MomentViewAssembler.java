@@ -22,7 +22,7 @@ final class MomentViewAssembler {
     }
 
     /**
-     * 组装一条动态。待审和拒绝位已经换成默认动态图对象键。带上能否关注作者。
+     * 组装一条动态。图片已按查看人和整帖状态选择。带上能否关注作者。
      *
      * @param row             动态
      * @param author          作者

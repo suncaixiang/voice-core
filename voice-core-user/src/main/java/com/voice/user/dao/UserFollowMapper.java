@@ -19,6 +19,21 @@ import java.util.List;
  */
 @Mapper
 public interface UserFollowMapper extends BaseMapper<UserFollowDO> {
+    /** 查询所有关联用户，互相关注仅计一次。 */
+    @Select("""
+            SELECT following_id FROM user_follow WHERE follower_id = #{userId}
+            UNION SELECT follower_id FROM user_follow WHERE following_id = #{userId}
+            """)
+    List<String> peers(@Param("userId") String userId);
+
+    /** 注销后释放本人关注名额。 */
+    @Delete("DELETE FROM user_follow WHERE follower_id = #{userId}")
+    int deleteFollowing(@Param("userId") String userId);
+
+    /** 注销后移除所有指向该账号的关注。 */
+    @Delete("DELETE FROM user_follow WHERE following_id = #{userId}")
+    int deleteFollowers(@Param("userId") String userId);
+
     /**
      * 写入一条关注。调用方持有双方账号锁，并已确认关系不存在。
      *

@@ -137,7 +137,7 @@ public class MomentServiceImpl implements MomentService {
         if (author == null || AccountStatus.CANCELLED.matches(author.getStatus())) {
             throw new BizException(ErrorCode.NOT_FOUND, "用户不存在");
         }
-        // 主页含待审帖。待审和拒绝的图片在视图里换成默认图。
+        // 仅本人主页含待审帖，审核结束后拒绝位显示默认图。
         return views.pageProfile(author.getUserId(), query.getCursor(), query.getSize(), query.getViewerUserId(), query.getViewerStatus());
     }
 

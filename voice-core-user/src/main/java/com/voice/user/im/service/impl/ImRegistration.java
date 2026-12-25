@@ -6,6 +6,7 @@ import com.voice.infrastructure.agora.model.AgoraChatUser;
 import com.voice.infrastructure.redis.DistributedLockExecutor;
 import com.voice.user.dao.UserAccountMapper;
 import com.voice.user.enums.AccountType;
+import com.voice.user.enums.AccountStatus;
 import com.voice.user.im.ImUserIds;
 import com.voice.user.im.dao.UserImAccountMapper;
 import com.voice.user.im.dataobject.UserImAccountDO;
@@ -27,7 +28,7 @@ class ImRegistration {
     private static final Logger LOG = LoggerFactory.getLogger(ImRegistration.class);
     /** 即时注册和定时补偿按同一用户号互斥。 */
     private static final String LOCK_PREFIX = "voice:im:register:user:";
-    /** 仅在工作线程执行单条补偿时读取业务账号。 */
+    /** 持有用户级锁后复核账号资格，避免迟到任务把注销账号补回。 */
     @Resource
     private UserAccountMapper users;
 
@@ -68,17 +69,25 @@ class ImRegistration {
     /** 已通过正式账号校验的入口可补建本地记录。争用时只读对方已提交的结果。 */
     UserImAccountDO registerRemote(String userId) {
         return DistributedLockExecutor.tryExecute(redis, LOCK_PREFIX + userId, () -> {
+            // 即时补注册可能排在注销删除之后，插入本地记录前必须复核。
+            var account = users.getByUserId(userId);
+            if (account == null || AccountStatus.CANCELLED.matches(account.getStatus())
+                    || !AccountType.REGULAR.matches(account.getAccountType())) {
+                return null;
+            }
             // 等待锁期间可能已经注册或终止，不能重复调用声网。
             UserImAccountDO row = insertPending(userId);
             return row != null && pending(row) ? saveRemote(row) : row;
         }, () -> accounts.getByUserId(userId));
     }
 
-    /** 执行单条补偿，已删除或已终止的任务不再补建。 */
-    void retryRegistration(String userId) {
+    /** 处理单条待办，锁内读取最新状态，迟到的补注册可能已经转为删除。 */
+    void processPending(String userId) {
         DistributedLockExecutor.tryExecute(redis, LOCK_PREFIX + userId, () -> {
             UserImAccountDO row = accounts.getByUserId(userId);
-            if (row != null && pending(row)) {
+            if (row != null && ImRegisterStatus.DELETE_PENDING.matches(row.getRegisterStatus())) {
+                deleteRemote(row);
+            } else if (row != null && pending(row)) {
                 retryLocked(row);
             }
             return null;
@@ -101,7 +110,33 @@ class ImRegistration {
             LOG.warn("IM 补偿账号类型异常 userId={}", row.getUserId());
             return;
         }
+        if (AccountStatus.CANCELLED.matches(account.getStatus())) {
+            // 兼容已注销但仍滞留在补注册队列的正式账号。
+            accounts.scheduleDeletion(row.getUserId(), row.getImUserId());
+            deleteRemote(row);
+            return;
+        }
         saveRemote(row);
+    }
+
+    /** 删除接口将声网 404 当作成功，远端失败时保留本地待办。 */
+    private void deleteRemote(UserImAccountDO row) {
+        if (!chat.ready()) {
+            return;
+        }
+        String username = row.getImUserId();
+        try {
+            chat.disconnect(username);
+        } catch (RuntimeException ex) {
+            // 强退失败仍须尝试删除远端用户。
+            LOG.warn("声网 Chat 注销强退失败 username={}", username);
+        }
+        try {
+            chat.delete(username);
+            accounts.deleteById(row.getId());
+        } catch (RuntimeException ex) {
+            LOG.warn("声网 Chat 删除待重试 username={}", username);
+        }
     }
 
     /** 与补偿扫描的可执行状态保持一致，终止或未知状态均不执行注册。 */

@@ -83,6 +83,6 @@ class HumanReviewBatch {
             throw new BizException(ErrorCode.CONFLICT, "审核记录已变化");
         }
         // 人工即使与机审一致，也要结束换图申请，之后机审仅留档。
-        outcomes.apply(row, new MediaReviewDecision(row.getId(), row.getResourceId(), passed, true));
+        outcomes.apply(row, new MediaReviewDecision(row.getId(), row.getResourceId(), passed, row.getObjectKey(), reviewerId));
     }
 }

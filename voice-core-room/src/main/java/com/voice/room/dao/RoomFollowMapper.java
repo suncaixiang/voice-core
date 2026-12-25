@@ -20,6 +20,10 @@ import java.util.List;
  */
 @Mapper
 public interface RoomFollowMapper extends BaseMapper<RoomFollowDO> {
+    /** 只取消该用户发起的关注，已解散房间的历史关注也一并删除。 */
+    @Delete("DELETE FROM room_follow WHERE user_id = #{userId}")
+    void deleteByUserId(@Param("userId") String userId);
+
     /**
      * 写入一条关注。调用方已确认房间有效且边不存在。
      *

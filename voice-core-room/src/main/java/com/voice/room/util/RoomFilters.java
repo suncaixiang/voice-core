@@ -4,13 +4,11 @@ import com.voice.common.error.BizException;
 import com.voice.common.error.ErrorCode;
 import com.voice.common.text.Texts;
 import com.voice.room.enums.RoomStatus;
-import com.voice.user.dataobject.MediaResourceDO;
-import com.voice.user.enums.MediaResourceStatus;
 
 import java.util.Locale;
 
 /**
- * 房间查询条件和封面过滤。
+ * 房间查询条件过滤。
  *
  * @author scx
  */
@@ -62,20 +60,6 @@ public final class RoomFilters {
     public static String blankToNull(String value) {
         // 查询条件里的空白不能当成一个真实的房主号去等值匹配。
         return Texts.blankToNull(value);
-    }
-
-    /**
-     * 已通过的封面才给客户端。
-     *
-     * @param resource 封面资源
-     * @return 已通过的对象键。其他情况为空
-     */
-    public static String passedCover(MediaResourceDO resource) {
-        // 只返回通过的原图，其他状态交给组装层选择默认封面。
-        if (resource == null || !MediaResourceStatus.PASSED.matches(resource.getStatus())) {
-            return null;
-        }
-        return resource.getObjectKey();
     }
 
     /**

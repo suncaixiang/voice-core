@@ -27,7 +27,7 @@ public class RoomInfoDO extends AbstractObject {
     private String ownerUserId;
     /** 房间名称。 */
     private String roomName;
-    /** 封面对象键。 */
+    /** 最新提交的封面对象键，公开展示需结合审核结论。 */
     private String coverKey;
     /** 简介。 */
     private String introduction;

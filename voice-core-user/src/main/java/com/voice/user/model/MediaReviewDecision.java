@@ -12,6 +12,12 @@ public record MediaReviewDecision(
         long resourceId,
         /** 当前是否公开原图。 */
         boolean passed,
-        /** 是否已由人工定案。 */
-        boolean human) {
+        /** 审核单绑定的原始对象键，便于按当前封面锁定房间。 */
+        String objectKey,
+        /** 运营审核人。机审时为空。 */
+        Long reviewerId) {
+    /** 只有人工定案才关闭变更申请。 */
+    public boolean human() {
+        return reviewerId != null;
+    }
 }

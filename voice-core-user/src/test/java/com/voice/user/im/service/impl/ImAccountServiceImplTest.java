@@ -93,6 +93,7 @@ class ImAccountServiceImplTest {
 
     @Test
     void enqueueInsertsPendingThenRegisters() {
+        when(users.getByUserId("37261948")).thenReturn(account(AccountStatus.NORMAL));
         UserImAccountDO row = pending();
         when(accounts.getByUserId("37261948")).thenReturn(null, row);
         when(chat.register("u37261948")).thenReturn(new AgoraChatUser("u9", "uuid-1", true));
@@ -109,6 +110,7 @@ class ImAccountServiceImplTest {
 
     @Test
     void duplicateInsertUsesExistingRow() {
+        when(users.getByUserId("37261948")).thenReturn(account(AccountStatus.NORMAL));
         UserImAccountDO existing = registered("uuid-1");
         when(accounts.getByUserId("37261948")).thenReturn(null, existing);
         doThrow(new DuplicateKeyException("dup")).when(accounts).insert(isA(UserImAccountDO.class));
@@ -120,6 +122,7 @@ class ImAccountServiceImplTest {
 
     @Test
     void registeredRowIsNotOverwritten() {
+        when(users.getByUserId("37261948")).thenReturn(account(AccountStatus.NORMAL));
         when(accounts.getByUserId("37261948")).thenReturn(registered("uuid-keep"));
         assertEquals(ImRegisterStatus.REGISTERED.name(), registration.registerRemote("37261948").getRegisterStatus());
         verify(chat, never()).register(any());
@@ -128,6 +131,7 @@ class ImAccountServiceImplTest {
 
     @Test
     void remoteUserIsTreatedAsSuccess() {
+        when(users.getByUserId("37261948")).thenReturn(account(AccountStatus.NORMAL));
         UserImAccountDO row = pending();
         when(accounts.getByUserId("37261948")).thenReturn(row);
         when(chat.register("u37261948")).thenReturn(new AgoraChatUser("u9", "uuid-2", true));
@@ -142,6 +146,7 @@ class ImAccountServiceImplTest {
 
     @Test
     void registerFailureMarksFailed() {
+        when(users.getByUserId("37261948")).thenReturn(account(AccountStatus.NORMAL));
         when(accounts.getByUserId("37261948")).thenReturn(pending());
         when(chat.register("u37261948")).thenThrow(new BizException(ErrorCode.IM_UNAVAILABLE));
         assertNull(registration.registerRemote("37261948"));
@@ -238,9 +243,9 @@ class ImAccountServiceImplTest {
         var skipped = pending();
         skipped.setRegisterStatus(ImRegisterStatus.SKIPPED_GUEST.name());
         when(accounts.getByUserId("37261948")).thenReturn(null, registered("ok"), skipped);
-        registration.retryRegistration("37261948");
-        registration.retryRegistration("37261948");
-        registration.retryRegistration("37261948");
+        registration.processPending("37261948");
+        registration.processPending("37261948");
+        registration.processPending("37261948");
         assertThrows(BizException.class, () -> service.credential(account(AccountStatus.NORMAL)));
         verify(accounts, never()).insert(isA(UserImAccountDO.class));
         verifyNoInteractions(users);
@@ -255,11 +260,11 @@ class ImAccountServiceImplTest {
         unknown.setAccountType(null);
         when(accounts.getByUserId("37261948")).thenReturn(pending());
         when(users.getByUserId("37261948")).thenReturn(null, unknown, account(AccountStatus.NORMAL));
-        registration.retryRegistration("37261948");
-        registration.retryRegistration("37261948");
+        registration.processPending("37261948");
+        registration.processPending("37261948");
         verifyNoInteractions(chat);
         when(chat.register("u37261948")).thenReturn(new AgoraChatUser("u37261948", "uuid", true));
-        registration.retryRegistration("37261948");
+        registration.processPending("37261948");
         verify(accounts).markRegistered(eq(1L), eq("uuid"), any());
         verify(accounts, never()).markGuestSkipped(anyLong());
     }
@@ -305,11 +310,40 @@ class ImAccountServiceImplTest {
 
     @Test
     void removeDeletesRemoteAndLocal() {
-        when(accounts.getByUserId("37261948")).thenReturn(registered("uuid-1"));
+        var row = registered("uuid-1");
+        row.setRegisterStatus(ImRegisterStatus.DELETE_PENDING.name());
+        when(accounts.getByUserId("37261948")).thenReturn(row);
         service.removeQuietly("37261948");
         verify(chat).disconnect("u37261948");
         verify(chat).delete("u37261948");
         verify(accounts).deleteById(1L);
+    }
+
+    /** 远端失败先保留待办，定时扫描只重试删除。 */
+    @Test
+    void failedDeletionIsRetriedWithoutRegistration() {
+        var row = pending();
+        row.setRegisterStatus(ImRegisterStatus.DELETE_PENDING.name());
+        when(accounts.getByUserId("37261948")).thenReturn(row);
+        doThrow(new BizException(ErrorCode.IM_UNAVAILABLE)).doNothing().when(chat).delete("u37261948");
+        service.removeQuietly("37261948");
+        verify(accounts, never()).deleteById(1L);
+        registration.processPending("37261948");
+        verify(accounts).deleteById(1L);
+        verify(chat, never()).register(any());
+    }
+
+    /** 注销后迟到的注册和历史补偿不能重新创建 IM。 */
+    @Test
+    void cancelledAccountNeverRegisters() {
+        when(users.getByUserId("37261948")).thenReturn(account(AccountStatus.CANCELLED));
+        when(accounts.getByUserId("37261948")).thenReturn(pending());
+        assertNull(registration.registerRemote("37261948"));
+        registration.processPending("37261948");
+        verify(accounts).scheduleDeletion("37261948", "u37261948");
+        verify(accounts, never()).insert(isA(UserImAccountDO.class));
+        verify(chat, never()).register(any());
+        verify(chat).delete("u37261948");
     }
 
     @Test

@@ -1,5 +1,7 @@
 package com.voice.user.service.impl;
 
+import com.voice.common.error.BizException;
+import com.voice.common.error.ErrorCode;
 import com.voice.config.service.CountryService;
 import com.voice.user.dataobject.UserAccountDO;
 import com.voice.user.dto.ClientStamp;
@@ -14,27 +16,34 @@ import com.voice.user.manager.CountryLookup;
 import com.voice.user.manager.LoginSessions;
 import com.voice.user.manager.SessionManager;
 import com.voice.user.model.command.LoginCommand;
+import com.voice.user.model.LoginIdentity;
 import com.voice.user.service.AccountService;
 import com.voice.user.service.UserPresenceService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.support.JdbcTransactionManager;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * 顶号和退出时踢声网连接。失败不挡登录。
+ * 登录签发前的绑定复核，以及顶号、退出和注销时的会话处理。
  *
  * @author scx
  */
 class LoginServiceImplTest {
+    /** 平台授权结果由用例指定，签发前仍需校验绑定。 */
+    private final IdentityTokenManager tokens = mock(IdentityTokenManager.class);
     private final AccountService accounts = mock(AccountService.class);
     private final LoginSessions loginSessions = mock(LoginSessions.class);
     private final SessionManager sessions = mock(SessionManager.class);
@@ -46,6 +55,12 @@ class LoginServiceImplTest {
 
     @BeforeEach
     void inject() {
+        // 正式登录使用真实事务同步，在提交前验证绑定并签发会话。
+        var manager = new JdbcTransactionManager(new DriverManagerDataSource("jdbc:h2:mem:loginIssue"));
+        ReflectionTestUtils.setField(logins, "userTransactionManager", manager);
+        ReflectionTestUtils.setField(logins, "bindings", mock(AccountIdentitySupport.class));
+        ReflectionTestUtils.setField(logins, "tokens", tokens);
+        ReflectionTestUtils.setField(logins, "avatars", mock(PlatformAvatarImporter.class));
         ReflectionTestUtils.setField(logins, "accounts", accounts);
         ReflectionTestUtils.setField(logins, "loginSessions", loginSessions);
         ReflectionTestUtils.setField(logins, "sessions", sessions);
@@ -70,16 +85,19 @@ class LoginServiceImplTest {
     void onlyRegularRegistrationEnqueuesIm() {
         var mapper = mock(com.voice.user.dao.UserAccountMapper.class);
         var stats = mock(com.voice.user.dao.UserStatisticsMapper.class);
+        var identities = mock(AccountIdentitySupport.class);
+        when(identities.bind(any(), eq(LoginMethod.GOOGLE), any(), any())).thenAnswer(call ->
+                new LoginIdentity(1L, call.getArgument(0)));
         var registration = new AccountRegistration(mapper, stats, mock(RegistrationQuota.class),
-                mock(AccountIdentitySupport.class), mock(com.voice.config.service.SensitiveWordService.class), imAccounts);
+                identities, mock(com.voice.config.service.SensitiveWordService.class), imAccounts);
         var guest = registration.saveGuest("device-1", "1.1.1.1");
         assertEquals(AccountType.GUEST.name(), guest.getAccountType());
         verify(stats).insertIgnore(eq(guest.getUserId()), any());
         org.mockito.Mockito.verifyNoInteractions(imAccounts);
         var command = new com.voice.user.model.command.RegularAccountCommand();
-        command.setProvider(LoginMethod.GOOGLE.name());
+        command.setProvider(LoginMethod.GOOGLE);
         var regular = registration.saveRegular(command);
-        verify(imAccounts).enqueue(regular.getUserId());
+        verify(imAccounts).enqueue(regular.userId());
     }
 
     /** 游客登录仍替换在线会话，退出和注销也不调用 IM。 */
@@ -97,16 +115,30 @@ class LoginServiceImplTest {
 
     @Test
     void loginDisconnectsPreviousImEvenIfAgoraFails() {
-        var tokens = mock(IdentityTokenManager.class);
-        ReflectionTestUtils.setField(logins, "tokens", tokens);
-        ReflectionTestUtils.setField(logins, "avatars", mock(PlatformAvatarImporter.class));
         when(tokens.verify(LoginMethod.GOOGLE, "identity")).thenReturn(new PlatformIdentityDTO("id", null, null, null));
-        when(accounts.saveRegular(any())).thenReturn(account());
+        var created = new LoginIdentity(1L, "37261948");
+        when(accounts.saveRegular(any())).thenReturn(created);
+        when(accounts.getByUserId(created.userId())).thenReturn(account());
+        // 初次注册也会在签发前复核绑定归属，使用真实事务同步验证签发流程。
+        when(accounts.getIdentity(LoginMethod.GOOGLE, "id")).thenReturn(null, created);
         doThrow(new RuntimeException("agora")).when(imAccounts).disconnectQuietly("37261948");
         assertDoesNotThrow(() -> logins.login(new LoginCommand("GOOGLE", "identity"),
                 new ClientStamp("device-1", "1.0.0", "IOS", "en"), "1.1.1.1"));
         verify(imAccounts).disconnectQuietly("37261948");
         verify(presence).invalidateByReplace("37261948", "sid");
+    }
+
+    /** 注册已提交但首登签发前发生解绑重绑，拒绝复用同用户的新绑定。 */
+    @Test
+    void firstLoginChecksTheInsertedBinding() {
+        when(tokens.verify(LoginMethod.APPLE, "identity")).thenReturn(new PlatformIdentityDTO("subject", null, null, null));
+        when(accounts.getIdentity(LoginMethod.APPLE, "subject")).thenReturn(null, new LoginIdentity(2L, "37261948"));
+        when(accounts.saveRegular(any())).thenReturn(new LoginIdentity(1L, "37261948"));
+        when(accounts.getByUserId("37261948")).thenReturn(account());
+        var failure = assertThrows(BizException.class,
+                () -> logins.login(new LoginCommand("APPLE", "identity"), new ClientStamp("device-1", "1", "IOS", "en"), "1.1.1.1"));
+        assertEquals(ErrorCode.AUTH_FAILED, failure.errorCode());
+        verify(loginSessions, never()).issue(any(), any());
     }
 
     @Test
@@ -138,6 +170,35 @@ class LoginServiceImplTest {
         logins.cancel(account);
         verify(accounts).cancel(account.getUserId());
         verify(imAccounts).removeQuietly("37261948");
+    }
+
+    /** 注销事务提交期间重新登录也不会留下可刷新的会话。 */
+    @Test
+    void cancelRevokesConcurrentLogin() {
+        when(loginSessions.matchesCurrent("37261948", null)).thenReturn(false);
+        logins.cancel(account());
+        verify(loginSessions, org.mockito.Mockito.times(2)).revoke("37261948");
+        verify(presence, org.mockito.Mockito.times(2)).invalidateByLogout("37261948");
+    }
+
+    /** 首次撤销成功后，提交后的 Redis 复核失败仍须尝试清理声网账号。 */
+    @Test
+    void cancellationRemainsSuccessfulIfFinalSessionCheckFails() {
+        when(loginSessions.matchesCurrent("37261948", null)).thenThrow(new IllegalStateException());
+        assertDoesNotThrow(() -> logins.cancel(account()));
+        verify(accounts).cancel("37261948");
+        verify(imAccounts).removeQuietly("37261948");
+    }
+
+    /** 迟到签发被数据库注销状态拒绝时只撤销本次登录。 */
+    @Test
+    void loginCannotReviveCancelledUser() {
+        doThrow(new com.voice.common.error.BizException(com.voice.common.error.ErrorCode.UNAUTHORIZED))
+                .when(accounts).markLastLoginAt("37261948");
+        assertThrows(BizException.class,
+                () -> logins.login(new LoginCommand("GUEST", null),
+                        new ClientStamp("device-1", "1", "IOS", "en"), "1.1.1.1"));
+        verify(loginSessions).revokeCurrent("37261948", "sid");
     }
 
     private static UserAccountDO account() {

@@ -1,11 +1,14 @@
 package com.voice.user.service.impl;
 
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.voice.common.error.BizException;
+import com.voice.common.error.ErrorCode;
 import com.voice.common.text.AppClock;
+import com.voice.user.enums.AccountStatus;
 import com.voice.user.dao.UserAccountMapper;
 import com.voice.user.dao.UserIdentityMapper;
 import com.voice.user.dataobject.UserAccountDO;
-import com.voice.user.dataobject.UserIdentityDO;
+import com.voice.user.model.LoginIdentity;
+import com.voice.user.enums.LoginMethod;
 import com.voice.user.enums.ProfileOutcome;
 import com.voice.user.model.LoginAccount;
 import com.voice.user.model.command.CompleteProfileCommand;
@@ -22,6 +25,10 @@ import org.springframework.transaction.annotation.Transactional;
  */
 @Service
 public class AccountServiceImpl implements AccountService {
+    /** 注销和关联业务共用同一事务。 */
+    @Resource
+    private AccountCancellationService cancellation;
+
     /** 账号创建与初始关系。 */
     @Resource
     private AccountRegistration registration;
@@ -71,7 +78,13 @@ public class AccountServiceImpl implements AccountService {
      */
     @Override
     public void markLastLoginAt(String userId) {
-        accounts.updateLastLoginAt(userId, AppClock.now());
+        // 签发凭证期间可能刚完成注销。相同时间写入也可能影响零行，需核对实际状态。
+        if (accounts.updateLastLoginAt(userId, AppClock.now()) == 0) {
+            var current = accounts.getByUserId(userId);
+            if (current == null || AccountStatus.CANCELLED.matches(current.getStatus())) {
+                throw new BizException(ErrorCode.UNAUTHORIZED);
+            }
+        }
     }
 
     /**
@@ -93,8 +106,8 @@ public class AccountServiceImpl implements AccountService {
      * @return 绑定记录，没有时为空
      */
     @Override
-    public UserIdentityDO getIdentity(String provider, String subject) {
-        return identities.getByProvider(provider, subject);
+    public LoginIdentity getIdentity(LoginMethod provider, String subject) {
+        return identities.getByProvider(provider.name(), subject);
     }
 
     /**
@@ -122,11 +135,11 @@ public class AccountServiceImpl implements AccountService {
      * 用第三方身份新建普通用户。资料未完成，创建时只预检名额。
      *
      * @param command 登录方式、平台用户号、昵称、设备号和 IP
-     * @return 新建的普通用户
+     * @return 首次登录必须复核的绑定编号和用户号
      */
     @Override
     @Transactional
-    public UserAccountDO saveRegular(RegularAccountCommand command) {
+    public LoginIdentity saveRegular(RegularAccountCommand command) {
         return registration.saveRegular(command);
     }
 
@@ -165,23 +178,10 @@ public class AccountServiceImpl implements AccountService {
         return profiles.updateProfile(userId, command);
     }
 
-    /** 条件更新本身取得行锁，首次注销才删除绑定，避免旧对象覆盖其他列。 */
+    /** 由注销服务负责锁定账号、关联业务和冲突重试。 */
     @Override
-    @Transactional
     public void cancel(String userId) {
-        if (accounts.cancel(userId, AppClock.now()) == 1) {
-            identities.delete(Wrappers.<UserIdentityDO>lambdaQuery().eq(UserIdentityDO::getUserId, userId));
-        }
-    }
-
-    /**
-     * 删除一条已经失效的绑定，避免挡住同一平台号重新注册。
-     *
-     * @param identityId 绑定主键
-     */
-    @Override
-    public void removeIdentity(long identityId) {
-        identities.deleteById(identityId);
+        cancellation.cancel(userId);
     }
 
     @Override

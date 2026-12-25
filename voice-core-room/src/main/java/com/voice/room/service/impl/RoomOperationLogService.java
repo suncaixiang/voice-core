@@ -11,7 +11,7 @@ import com.voice.room.enums.RoomOperationType;
 import com.voice.room.enums.RoomRole;
 import com.voice.common.text.JsonUtils;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.voice.user.model.CoverReviewed;
+import com.voice.user.enums.MediaResourceStatus;
 import java.util.Collections;
 import java.util.Map;
 
@@ -53,13 +53,20 @@ public class RoomOperationLogService {
         save(row, room, type, null, after);
     }
 
-    /** 审核结论以人工审核账号或系统身份记账。 */
-    void review(String room, CoverReviewed event) {
+    /** 自动解散和账号注销清理由系统执行，不占用后台账号。 */
+    void system(String room, RoomOperationType type, Object after) {
         var row = new RoomOperationLogDO();
-        row.setOperatorType(event.reviewerId() == null ? RoomOperatorType.SYSTEM.name() : RoomOperatorType.ADMIN.name());
-        row.setOperatorAdminId(event.reviewerId());
-        save(row, room, RoomOperationType.COVER_REVIEW, Map.of("status", event.previous()),
-                Map.of("status", event.current()));
+        row.setOperatorType(RoomOperatorType.SYSTEM.name());
+        save(row, room, type, null, after);
+    }
+
+    /** 审核结论以人工审核账号或系统身份记账。 */
+    void review(String room, MediaResourceStatus before, MediaResourceStatus after, Long reviewerId) {
+        var row = new RoomOperationLogDO();
+        row.setOperatorType(reviewerId == null ? RoomOperatorType.SYSTEM.name() : RoomOperatorType.ADMIN.name());
+        row.setOperatorAdminId(reviewerId);
+        save(row, room, RoomOperationType.COVER_REVIEW, Map.of("status", before.name()),
+                Map.of("status", after.name()));
     }
 
     /** 只保存业务传入的差异，不序列化整条房间记录或会话。 */

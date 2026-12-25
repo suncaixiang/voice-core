@@ -12,8 +12,7 @@ import com.voice.user.service.LoginService;
 import com.voice.common.error.BizException;
 import com.voice.common.error.ErrorCode;
 import com.voice.user.dataobject.UserAccountDO;
-import com.voice.user.dataobject.UserIdentityDO;
-import com.voice.user.enums.AccountStatus;
+import com.voice.user.model.LoginIdentity;
 import com.voice.user.enums.AccountType;
 import com.voice.user.enums.LoginMethod;
 import com.voice.user.manager.PlatformAvatarImporter;
@@ -28,6 +27,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 登录、刷新凭证、退出和注销。
@@ -42,6 +45,12 @@ public class LoginServiceImpl implements LoginService {
     private AccountService accounts;
     @Resource
     private IdentityTokenManager tokens;
+    /** 与绑定、解绑共用的正式账号行锁。 */
+    @Resource
+    private AccountIdentitySupport bindings;
+    /** 仅最终核对归属和签发会话时开启短事务。 */
+    @Resource
+    private PlatformTransactionManager userTransactionManager;
     @Resource
     private SessionManager sessions;
     @Resource
@@ -71,44 +80,85 @@ public class LoginServiceImpl implements LoginService {
      */
     @Override
     public LoginResultBO login(LoginCommand command, ClientStamp client, String ip) {
-        LoginMethod loginMethod = method(command.method());
-        String device = device(client == null ? null : client.deviceId());
-        ClientStamp stamp = new ClientStamp(device, client == null ? "" : client.appVersion(), client == null ? "" : client.platform(), client == null ? "" : client.language());
+        LoginMethod loginMethod = LoginMethod.parse(command.method());
+        ClientStamp stamp = checkedClient(client);
         if (loginMethod == LoginMethod.GUEST) {
             return guest(stamp, ip);
         }
         // 平台用户号以服务端校验为准，不采用客户端自己传的号。
-        PlatformIdentityDTO profile = tokens.verify(loginMethod, command.identityToken());
-        UserIdentityDO identity = accounts.getIdentity(loginMethod.name(), profile.subject());
-        if (identity != null) {
-            UserAccountDO bound = accounts.getByUserId(identity.getUserId());
-            if (bound == null || AccountStatus.CANCELLED.matches(bound.getStatus())) {
-                // 注销后的绑定删掉，同一个平台号可以注册新账号。
-                accounts.removeIdentity(identity.getId());
-            } else {
-                // 老账号没有头像时，补上这次登录拿到的三方头像。已有头像不覆盖。
-                PlatformIdentityDTO hydrated = withAvatar(loginMethod, command, profile);
-                usePlatformAvatar(bound, hydrated);
-                accounts.rememberProviderEmail(identity.getId(), hydrated.email());
-                return issue(bound, stamp, ip);
+        var verified = tokens.verify(loginMethod, command.identityToken());
+        var original = accounts.getIdentity(loginMethod, verified.subject());
+        // 平台资料和头像转存都在加锁之前完成，不让网络请求阻塞解绑。
+        var profile = withAvatar(loginMethod, command, verified);
+        var identity = original != null ? original : register(loginMethod, profile, stamp.deviceId(), ip);
+        var account = accounts.getByUserId(identity.userId());
+        if (account == null) {
+            throw new BizException(ErrorCode.AUTH_FAILED);
+        }
+        String avatar = original == null ? null : importMissingAvatar(account, profile);
+        var issued = new TransactionTemplate(userTransactionManager).execute(tx -> {
+            bindings.lockRegular(identity.userId());
+            // 比较绑定主键和用户号。即使同一人解绑后重新绑定，旧请求也不能签发。
+            if (!identity.equals(accounts.getIdentity(loginMethod, verified.subject()))) {
+                throw new BizException(ErrorCode.AUTH_FAILED);
             }
+            if (avatar != null) {
+                accounts.publishAvatar(account, avatar);
+            }
+            if (original != null) {
+                accounts.rememberProviderEmail(identity.id(), profile.email());
+            }
+            return issueRegular(identity.userId(), stamp);
+        });
+        // 事务没有返回有效凭证时，不更新登录时间或清理此前的在线状态。
+        if (issued == null) {
+            throw new BizException(ErrorCode.BUSY);
         }
+        return finishLogin(account, issued, ip);
+    }
+
+    /** 首次注册已经处理过头像，老账号仅在没有公开图时下载。 */
+    private String importMissingAvatar(UserAccountDO account, PlatformIdentityDTO profile) {
+        if (account.getAvatarKey() != null && !account.getAvatarKey().isBlank()) {
+            return null;
+        }
+        return avatars.store(profile.avatarUrl());
+    }
+
+    /** 注册以本次插入的绑定为准。只有登录入口可在并发注册时使用已建立的身份。 */
+    private LoginIdentity register(LoginMethod method, PlatformIdentityDTO profile, String device, String ip) {
+        RegularAccountCommand creating = new RegularAccountCommand();
+        creating.setProvider(method);
+        creating.setSubject(profile.subject());
+        creating.setEmail(profile.email());
+        creating.setNickname(profile.nickname());
+        creating.setAvatarKey(avatars.store(profile.avatarUrl()));
+        creating.setDeviceId(device);
+        creating.setIp(ip);
         try {
-            // 新建账号保存平台昵称，并把三方头像转成自己的对象键。
-            PlatformIdentityDTO creating = withAvatar(loginMethod, command, profile);
-            RegularAccountCommand creatingAccount = new RegularAccountCommand();
-            creatingAccount.setProvider(loginMethod.name());
-            creatingAccount.setSubject(creating.subject());
-            creatingAccount.setEmail(creating.email());
-            creatingAccount.setNickname(creating.nickname());
-            creatingAccount.setAvatarKey(avatars.store(creating.avatarUrl()));
-            creatingAccount.setDeviceId(device);
-            creatingAccount.setIp(ip);
-            return issue(accounts.saveRegular(creatingAccount), stamp, ip);
+            return accounts.saveRegular(creating);
         } catch (DuplicateKeyException ex) {
-            // 并发时另一个请求先注册成功，改为登录那个账号。
-            return issue(existing(loginMethod.name(), profile.subject()), stamp, ip);
+            var winner = accounts.getIdentity(method, profile.subject());
+            if (winner == null) {
+                throw new BizException(ErrorCode.BUSY, ErrorCode.BUSY.message(), ex);
+            }
+            return winner;
         }
+    }
+
+    /** 在绑定校验通过且账号锁仍有效时替换登录，提交失败只撤销本次签发。 */
+    private LoginSessions.Issued issueRegular(String userId, ClientStamp stamp) {
+        var issued = loginSessions.issue(userId, stamp);
+        // Redis 不参与数据库回滚，不能让提交异常的登录继续持有会话。
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                if (status != STATUS_COMMITTED) {
+                    loginSessions.revokeCurrent(userId, issued.sessionId());
+                }
+            }
+        });
+        return issued;
     }
 
     /**
@@ -150,9 +200,24 @@ public class LoginServiceImpl implements LoginService {
         loginSessions.revoke(account.getUserId());
         presence.invalidateByLogout(account.getUserId());
         accounts.cancel(account.getUserId());
+        revokeConcurrentLogin(account.getUserId());
         // 游客没有 IM 账号，注销业务账号即可。
         if (AccountType.REGULAR.matches(account.getAccountType())) {
             imAccounts.removeQuietly(account.getUserId());
+        }
+    }
+
+    /** 注销已提交，补撤销期间 Redis 故障不能阻断 IM 删除或向客户端误报注销失败。 */
+    private void revokeConcurrentLogin(String userId) {
+        try {
+            // 在首次撤销与提交之间签发的凭证也必须失效。提交后到达的登录由登录时间条件更新拦截。
+            if (!loginSessions.matchesCurrent(userId, null)) {
+                loginSessions.revoke(userId);
+                presence.invalidateByLogout(userId);
+            }
+        } catch (RuntimeException ex) {
+            // 业务请求和长连接握手仍会复核数据库账号状态。
+            LOG.warn("注销后复核并发会话失败 userId={} type={}", userId, ex.getClass().getSimpleName());
         }
     }
 
@@ -166,40 +231,19 @@ public class LoginServiceImpl implements LoginService {
             if (account == null) {
                 account = accounts.saveGuest(client.deviceId(), ip);
             }
-            return issue(account, client, ip);
+            return finishLogin(account, loginSessions.issue(account.getUserId(), client), ip);
         });
     }
 
-    /**
-     * 唯一约束冲突后，取已经绑定成功的账号继续登录。
-     */
-    private UserAccountDO existing(String method, String subject) {
-        UserIdentityDO identity = accounts.getIdentity(method, subject);
-        // 唯一键冲突后仍读不到绑定，说明并发还没提交，让客户端稍后再试。
-        if (identity == null) {
-            throw new BizException(ErrorCode.BUSY);
+    /** 数据库锁释放后再处理在线状态、声网和国家预填，避免外部请求阻塞身份变更。 */
+    private LoginResultBO finishLogin(UserAccountDO account, LoginSessions.Issued issued, String ip) {
+        try {
+            accounts.markLastLoginAt(account.getUserId());
+        } catch (RuntimeException ex) {
+            // 只撤销本次未能完成的登录，不影响更晚的设备。
+            loginSessions.revokeCurrent(account.getUserId(), issued.sessionId());
+            throw ex;
         }
-        UserAccountDO account = accounts.getByUserId(identity.getUserId());
-        // 绑定在而账号不在，不能凭空登录，同样按繁忙重试。
-        if (account == null) {
-            throw new BizException(ErrorCode.BUSY);
-        }
-        return account;
-    }
-
-    /**
-     * 签发 Access Token 和 Refresh Token。新登录覆盖旧会话，同一账号不能多设备同时在线。
-     */
-    private LoginResultBO issue(UserAccountDO account, ClientStamp client, String ip) {
-        if (AccountStatus.BANNED.matches(account.getStatus())) {
-            throw new BizException(ErrorCode.BANNED);
-        }
-        if (AccountStatus.CANCELLED.matches(account.getStatus())) {
-            throw new BizException(ErrorCode.UNAUTHORIZED);
-        }
-        // 新会话覆盖旧值。上一台设备的凭证立刻失效。
-        LoginSessions.Issued issued = loginSessions.issue(account.getUserId(), client);
-        accounts.markLastLoginAt(account.getUserId());
         presence.invalidateByReplace(account.getUserId(), issued.sessionId());
         kickIm(account, issued.sessionId());
         return new LoginResultBO(issued.accessToken(), issued.refreshToken(), issued.expiresIn(), issued.refreshExpiresIn(), issued.sessionExpiresAt(), account, suggestedCountry(ip));
@@ -243,18 +287,6 @@ public class LoginServiceImpl implements LoginService {
     }
 
     /**
-     * 账号还没有已公开头像时，用本次登录的三方头像补上。
-     */
-    private void usePlatformAvatar(UserAccountDO account, PlatformIdentityDTO profile) {
-        // 已经有公开头像时，这次登录的三方头像不能盖掉用户自己的图。
-        if (account.getAvatarKey() != null && !account.getAvatarKey().isBlank()) {
-            return;
-        }
-        String key = avatars.store(profile.avatarUrl());
-        accounts.publishAvatar(account, key);
-    }
-
-    /**
      * Facebook 访问令牌里没有头像时再向平台要一次。其他登录方式沿用校验结果。
      */
     private PlatformIdentityDTO withAvatar(LoginMethod method, LoginCommand command, PlatformIdentityDTO profile) {
@@ -266,30 +298,15 @@ public class LoginServiceImpl implements LoginService {
     }
 
     /**
-     * 只接受 Facebook、Google、Apple 和游客四种登录方式。
-     */
-    private static LoginMethod method(String method) {
-        // 没传登录方式不能默认成游客或某一家平台。
-        if (method == null) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "登录方式不正确");
-        }
-        try {
-            return LoginMethod.valueOf(method.strip().toUpperCase());
-        } catch (IllegalArgumentException ex) {
-            // 四种方式以外的字符串拒绝，避免写进不存在的绑定。
-            throw new BizException(ErrorCode.BAD_REQUEST, "登录方式不正确");
-        }
-    }
-
-    /**
      * 设备号来自请求头 X-Device-Id，长度限制在 1 到 128。
      */
-    private static String device(String deviceId) {
+    private static ClientStamp checkedClient(ClientStamp client) {
+        String deviceId = client == null ? null : client.deviceId();
         // 设备号用来认游客和占名额，空的或超长的都不能当一台设备。
         if (deviceId == null || deviceId.isBlank() || deviceId.strip().length() > 128) {
             throw new BizException(ErrorCode.BAD_REQUEST, "设备号不正确");
         }
-        return deviceId.strip();
+        return new ClientStamp(deviceId.strip(), client.appVersion(), client.platform(), client.language());
     }
 
 }

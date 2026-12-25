@@ -32,6 +32,9 @@ public class ReportSnapshotService {
     /** 公开用户信息。 */
     @Resource
     private UserAccountMapper accounts;
+    /** 快照固定为举报时的公开资料，包括当时生效的默认图。 */
+    @Resource
+    private com.voice.user.service.ProfileImageDisplayService profileImages;
     /** 已发布动态。 */
     @Resource
     private UserMomentMapper moments;
@@ -85,8 +88,9 @@ public class ReportSnapshotService {
         snapshot.setOrigin(ReportSnapshot.Origin.SERVER);
         snapshot.setUserId(user.getUserId());
         snapshot.setNickname(user.getNickname());
-        snapshot.setAvatarKey(user.getAvatarKey());
-        snapshot.setBackgroundKey(user.getBackgroundKey());
+        var visible = profileImages.profile(null, user.getUserId(), user.getGender(), user.getAvatarKey(), user.getBackgroundKey());
+        snapshot.setAvatarKey(visible.avatar().displayKey());
+        snapshot.setBackgroundKey(visible.background().displayKey());
         snapshot.setGender(user.getGender());
         snapshot.setIntroduction(user.getIntroduction());
         if (command.getSource() == ReportSource.ROOM_USER_CARD) {

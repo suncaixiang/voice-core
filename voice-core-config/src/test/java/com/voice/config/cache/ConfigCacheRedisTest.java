@@ -71,7 +71,7 @@ class ConfigCacheRedisTest {
         context.registerBean(SensitiveWordMapper.class, () -> mock(SensitiveWordMapper.class));
         context.registerBean(UserSettingMapper.class, () -> mock(UserSettingMapper.class));
         context.register(VoiceProperties.class, RedisObjectCache.class, BannerCache.class,
-                CountryCache.class, UserSettingCache.class, SensitiveWordCache.class);
+                CountryCache.class, UserSettingCache.class, SensitiveWordCache.class, SensitiveWordPublisher.class);
         context.refresh();
     }
 
@@ -81,6 +81,7 @@ class ConfigCacheRedisTest {
         try {
             if (redis != null && !redis.isShutdown()) {
                 redis.getKeys().delete(CountryCache.KEY, BannerCache.key("HOME"), SensitiveWordCache.KEY,
+                        SensitiveWordCache.KEY + ":version", SensitiveWordCache.KEY + ":v1",
                         UserSettingCache.KEY, UserSettingCache.KEY + ":version", UserSettingCache.KEY + ":v1");
             }
         } finally {
@@ -141,7 +142,7 @@ class ConfigCacheRedisTest {
 
     /** 格式错误回源重建，合法空数组直接命中，不能误用旧的按行拼接格式。 */
     @Test
-    void reloadsDamagedWordsButAcceptsEmptyList() {
+    void reloadsDamagedWordsButAcceptsEmptyList() throws InterruptedException {
         RBucket<String> legacy = redis.getBucket(SensitiveWordCache.KEY);
         legacy.set("敏感\n词");
         var mapper = context.getBean(SensitiveWordMapper.class);
@@ -152,6 +153,18 @@ class ConfigCacheRedisTest {
         legacy.set("[]");
         assertEquals(List.of(), cache.words());
         verify(mapper).listWords();
+        // 收到变更信号后立即按正式读取路径查询，必须只能读到提交后的词库。
+        var topic = redis.getTopic(SensitiveWordPublisher.CHANNEL);
+        var signal = new java.util.concurrent.LinkedBlockingQueue<String>();
+        int listener = topic.addListener(String.class, (channel, payload) -> signal.add(payload));
+        try {
+            when(mapper.listWords()).thenReturn(List.of("hello", "hi", "hi", " "));
+            cache.clear();
+            assertEquals(SensitiveWordCache.KEY, signal.poll(5, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(List.of("hello", "hi"), cache.words());
+        } finally {
+            topic.removeListener(listener);
+        }
     }
 
     /**

@@ -18,6 +18,10 @@ import java.util.List;
  */
 @Mapper
 public interface UserRedDotMapper extends BaseMapper<UserRedDotDO> {
+    /** 注销只清理本人的红点，不能覆盖其他用户的未读版本。 */
+    @org.apache.ibatis.annotations.Delete("DELETE FROM user_red_dot WHERE user_id = #{userId}")
+    void deleteByUserId(@Param("userId") String userId);
+
     /**
      * 最新版本加一。没有这一行时插入 latest=1、read=0。
      *

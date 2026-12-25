@@ -8,7 +8,6 @@ import com.voice.config.model.CountryItem;
 import com.voice.config.service.CountryService;
 import com.voice.room.service.RoomSettingService;
 import com.voice.room.model.RoomSetting;
-import com.voice.infrastructure.media.ImageScene;
 import com.voice.room.dao.RoomFollowMapper;
 import com.voice.room.dao.RoomInfoMapper;
 import com.voice.room.dataobject.RoomFollowDO;
@@ -19,7 +18,7 @@ import com.voice.room.model.RoomFollowingRow;
 import com.voice.room.model.RoomListQuery;
 import com.voice.room.model.RoomView;
 import com.voice.user.dao.UserAccountMapper;
-import com.voice.user.dataobject.MediaResourceDO;
+import com.voice.user.model.RoomCoverImage;
 import com.voice.user.dataobject.UserAccountDO;
 import com.voice.user.enums.AccountStatus;
 import com.voice.user.enums.AccountType;
@@ -74,14 +73,15 @@ class RoomFollowServiceImplTest {
         ReflectionTestUtils.setField(service, "follows", follows);
         ReflectionTestUtils.setField(service, "rooms", rooms);
         when(settings.cached()).thenReturn(defaults);
-        ReflectionTestUtils.setField(service, "cards", new RoomCardSupport(resources, settings, snapshots, accounts, countries));
+        ReflectionTestUtils.setField(service, "cards", new RoomCardSupport(resources, settings, snapshots,
+                mock(com.voice.user.service.ProfileImageDisplayService.class), countries));
         ReflectionTestUtils.setField(service, "accounts", accounts);
         when(snapshots.previews(List.of("4829173"))).thenReturn(List.of(
                 new RoomOnlinePreview("4829173", 4, List.of("11223344"))));
-        when(accounts.getByUserId("37261948")).thenReturn(account(AccountType.REGULAR, AccountStatus.NORMAL));
+        when(accounts.lockRelationAccount("37261948")).thenReturn(account(AccountType.REGULAR, AccountStatus.NORMAL));
         when(rooms.getByRoomNo("4829173")).thenReturn(room(RoomStatus.ACTIVE));
         when(follows.insertEdge(anyString(), anyString(), any())).thenReturn(1);
-        when(resources.list(eq(ImageScene.ROOM_COVER), any())).thenReturn(List.of());
+        when(resources.listCovers(any())).thenReturn(List.of());
     }
 
     @Test
@@ -101,22 +101,31 @@ class RoomFollowServiceImplTest {
 
     @Test
     void followRejectsIncompleteProfile() {
-        when(accounts.getByUserId("37261948")).thenReturn(account(AccountType.REGULAR, AccountStatus.INCOMPLETE));
+        when(accounts.lockRelationAccount("37261948")).thenReturn(account(AccountType.REGULAR, AccountStatus.INCOMPLETE));
         BizException ex = assertThrows(BizException.class, () -> service.follow("37261948", "4829173"));
         assertEquals(ErrorCode.PROFILE_INCOMPLETE, ex.errorCode());
         verify(follows, never()).insertEdge(anyString(), anyString(), any());
     }
 
+    /** 注销已经提交时，之前通过登录认证的关注请求也必须停止。 */
+    @Test
+    void cancelledUserCannotFollowRoom() {
+        when(accounts.lockRelationAccount("37261948")).thenReturn(account(AccountType.REGULAR, AccountStatus.CANCELLED));
+        assertEquals(ErrorCode.UNAUTHORIZED, assertThrows(BizException.class,
+                () -> service.follow("37261948", "4829173")).errorCode());
+        verify(follows, never()).insertEdge(anyString(), anyString(), any());
+    }
+
     @Test
     void followRejectsGuest() {
-        when(accounts.getByUserId("37261948")).thenReturn(account(AccountType.GUEST, AccountStatus.NORMAL));
+        when(accounts.lockRelationAccount("37261948")).thenReturn(account(AccountType.GUEST, AccountStatus.NORMAL));
         BizException ex = assertThrows(BizException.class, () -> service.follow("37261948", "4829173"));
         assertEquals(ErrorCode.GUEST_RESTRICTED, ex.errorCode());
     }
 
     @Test
     void followRejectsBanned() {
-        when(accounts.getByUserId("37261948")).thenReturn(account(AccountType.REGULAR, AccountStatus.BANNED));
+        when(accounts.lockRelationAccount("37261948")).thenReturn(account(AccountType.REGULAR, AccountStatus.BANNED));
         BizException ex = assertThrows(BizException.class, () -> service.follow("37261948", "4829173"));
         assertEquals(ErrorCode.BANNED, ex.errorCode());
         verify(follows, never()).insertEdge(anyString(), anyString(), any());
@@ -200,7 +209,7 @@ class RoomFollowServiceImplTest {
         RoomListQuery query = new RoomListQuery();
         query.setSize(1);
         when(follows.listFollowing(eq("37261948"), isNull(), isNull(), eq(2))).thenReturn(List.of(first, extra));
-        when(resources.list(eq(ImageScene.ROOM_COVER), any())).thenReturn(List.of(cover(MediaResourceStatus.REVIEWING)));
+        when(resources.listCovers(any())).thenReturn(List.of(cover(MediaResourceStatus.REVIEWING)));
         PageResult<RoomView> page = service.listFollowing("37261948", query);
         assertEquals(1, page.items().size());
         assertEquals("admin/default.png", page.items().get(0).getCoverKey());
@@ -287,10 +296,10 @@ class RoomFollowServiceImplTest {
         return view;
     }
 
-    private static MediaResourceDO cover(MediaResourceStatus status) {
-        MediaResourceDO resource = new MediaResourceDO();
+    private static RoomCoverImage cover(MediaResourceStatus status) {
+        var resource = new RoomCoverImage();
         resource.setObjectKey(COVER_KEY);
-        resource.setStatus(status.name());
+        resource.setStatus(status);
         return resource;
     }
 }

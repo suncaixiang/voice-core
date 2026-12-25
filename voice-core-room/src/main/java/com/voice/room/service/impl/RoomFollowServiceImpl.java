@@ -23,6 +23,7 @@ import com.voice.user.enums.AccountType;
 import jakarta.annotation.Resource;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 
@@ -50,6 +51,7 @@ public class RoomFollowServiceImpl implements RoomFollowService {
      * 资料完成的普通用户才能新关注。封禁单独拒绝。
      */
     @Override
+    @Transactional(transactionManager = "userTransactionManager")
     public void follow(String userId, String roomNo) {
         UserAccountDO account = requireFollower(userId);
         RoomInfoDO room = RoomLookups.requireActiveRoom(rooms, roomNo);
@@ -88,7 +90,7 @@ public class RoomFollowServiceImpl implements RoomFollowService {
         List<RoomFollowingRow> rows = follows.listFollowing(userId.strip(), CursorPages.time(cursor),
                 CursorPages.id(cursor), CursorPages.fetchSize(pageSize));
         List<RoomFollowingRow> page = CursorPages.pageRows(rows, pageSize);
-        List<RoomView> items = cards.list(page);
+        List<RoomView> items = cards.list(page, userId);
         return CursorPages.page(rows.size(), pageSize, page, RoomFollowingRow::getFollowedAt, RoomFollowingRow::getFollowId,
                 items);
     }
@@ -116,7 +118,7 @@ public class RoomFollowServiceImpl implements RoomFollowService {
      * @return 可关注的账号
      */
     private UserAccountDO requireFollower(String userId) {
-        UserAccountDO account = RoomLookups.requireAccount(accounts, userId);
+        UserAccountDO account = RoomLookups.lockAccount(accounts, userId);
         // 封禁要单独返回 40301，不能和资料未完成混成同一个错误。
         if (AccountStatus.BANNED.matches(account.getStatus())) {
             throw new BizException(ErrorCode.BANNED);

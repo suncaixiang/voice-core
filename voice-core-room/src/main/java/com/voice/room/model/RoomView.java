@@ -1,6 +1,7 @@
 package com.voice.room.model;
 
 import com.voice.common.bean.AbstractObject;
+import com.voice.room.enums.RoomDissolveReviewStatus;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 
@@ -8,7 +9,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 /**
- * 房间展示。客户端按审核结果展示原图或默认封面，后台按库存原样返回。
+ * 房间展示。封面按审核结果和查看人选择，后台房间列表只展示公开封面。
  *
  * @author scx
  */
@@ -19,12 +20,18 @@ public class RoomView extends AbstractObject {
     private String roomNo;
     /** 房主 8 位用户号。 */
     private String ownerUserId;
+    /** 仅房主详情可见的最近解散申请状态。 */
+    private RoomDissolveReviewStatus dissolveReviewStatus;
+    /** 仅待审申请返回的到期时间，UTC+3。 */
+    private LocalDateTime dissolveExpireTime;
     /** 房间名称。 */
     private String roomName;
-    /** 封面对象键。客户端未通过时使用默认封面，未配置时为空。 */
+    /** 封面对象键。已按查看人和审核结果选择。 */
     private String coverKey;
     /** 详情返回的封面键，隐藏无权访问的原图。 */
     private String detailCoverKey;
+    /** 仅本次封面提交人可见。 */
+    private com.voice.user.enums.ImageReviewStatus coverReviewStatus;
     /** 背景图对象键。空表示客户端用默认图。 */
     private String backgroundKey;
     /** 客户端房间卡片的已确认在房人数。 */

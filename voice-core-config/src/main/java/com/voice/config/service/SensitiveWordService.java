@@ -12,6 +12,9 @@ import com.voice.config.model.command.SensitiveWordCommand;
  * @author scx
  */
 public interface SensitiveWordService {
+    /** 供客户端全量覆盖本地词库，返回和服务端匹配完全相同的词表。 */
+    java.util.List<String> listWords();
+
     /**
      * 把文本中的屏蔽词换成 **。
      *

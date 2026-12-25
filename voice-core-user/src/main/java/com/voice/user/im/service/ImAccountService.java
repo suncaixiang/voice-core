@@ -56,7 +56,7 @@ public interface ImAccountService {
     void disconnectQuietly(String userId);
 
     /**
-     * 注销后删声网用户和本地行。失败只记日志。
+     * 注销后删除声网用户，远端删除成功才移除本地待办。
      */
     void removeQuietly(String userId);
 

@@ -15,6 +15,10 @@ import java.util.List;
  */
 @Mapper
 public interface RoomAdminMapper {
+    /** 通过用户号反查管理的房间，按房间号固定撤权次序。 */
+    @Select("SELECT room_no FROM room_admin WHERE user_id = #{userId} ORDER BY room_no")
+    List<String> roomsOf(@Param("userId") String userId);
+
     /** 公开详情只判断查看者是否有编辑封面的权限，无需锁定管理员记录。 */
     @Select("SELECT EXISTS(SELECT 1 FROM room_admin WHERE room_no=#{roomNo} AND user_id=#{userId})")
     boolean canEdit(@Param("roomNo") String roomNo, @Param("userId") String userId);

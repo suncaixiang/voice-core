@@ -1,7 +1,6 @@
 package com.voice.user.service.impl;
 
-import com.voice.user.dao.MediaReviewRecordMapper;
-import com.voice.user.model.CoverReviewed;
+import com.voice.user.model.RoomCoverImage;
 import com.voice.common.error.BizException;
 import com.voice.common.error.ErrorCode;
 import com.voice.common.text.AppClock;
@@ -25,12 +24,6 @@ import java.util.List;
  */
 @Service
 public class MediaResourceServiceImpl implements MediaResourceService {
-    /** 房间封面状态变化时同步实际审核人。 */
-    @jakarta.annotation.Resource
-    private MediaReviewRecordMapper reviews;
-    /** 资源审核状态变更由关联业务在同一事务内处理 */
-    @jakarta.annotation.Resource
-    private org.springframework.context.ApplicationEventPublisher events;
     /** 普通图片和反馈资源共用同一张表。 */
     @Resource
     private MediaResourceMapper resources;
@@ -90,7 +83,7 @@ public class MediaResourceServiceImpl implements MediaResourceService {
      */
     @Override
     public void markUploaded(long resourceId) {
-        // 调用方已锁定账号并取消申请，关联的机审结论不再用于展示。
+        // 只释放尚无生效结论的资源，避免历史公开图被重新绑定。
         resources.releaseReview(resourceId);
     }
 
@@ -118,23 +111,29 @@ public class MediaResourceServiceImpl implements MediaResourceService {
         return resources.listByKeys(scene.name(), objectKeys);
     }
 
+    /** 封面及回退图使用同一份查询结果，避免审核期间在多次查询间切换版本。 */
+    @Override
+    public List<RoomCoverImage> listCovers(List<String> objectKeys) {
+        return objectKeys.isEmpty() ? List.of() : resources.listCovers(objectKeys);
+    }
+
     /**
      * 按生效结论更新资源，人工可覆盖机审，重复结论不写库。
      */
     @Override
-    public void complete(long resourceId, boolean passed) {
+    public MediaResourceStatus complete(long resourceId, boolean passed) {
         MediaResourceDO row = lockReviewable(resourceId);
         String target = (passed ? MediaResourceStatus.PASSED : MediaResourceStatus.REJECTED).name();
         // 已经是目标状态时不再写，避免重复审核把时间戳改掉。
         if (target.equals(row.getStatus())) {
-            return;
+            return MediaResourceStatus.valueOf(target);
         }
         String previous = row.getStatus();
         if (resources.applyReview(resourceId, previous, target) != 1) {
             throw new BizException(ErrorCode.CONFLICT, "图片状态已变化");
         }
         row.setStatus(target);
-        notifyCover(row, previous, target);
+        return MediaResourceStatus.valueOf(previous);
     }
 
     /** 人工可以更正机审结果，尚未绑定或状态异常的资源不能直接放行。 */
@@ -148,11 +147,4 @@ public class MediaResourceServiceImpl implements MediaResourceService {
         return row;
     }
 
-    /** 关联房间在同一事务内同步审核结论。 */
-    private void notifyCover(MediaResourceDO row, String previous, String target) {
-        // 只有当前仍引用该资源的房间需要刷新封面。
-        if (ImageScene.ROOM_COVER.name().equals(row.getScene())) {
-            events.publishEvent(new CoverReviewed(row.getObjectKey(), previous, target, reviews.reviewer(row.getId())));
-        }
-    }
 }

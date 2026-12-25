@@ -298,7 +298,9 @@ class RoomMemberServiceImplTest {
     void closesOnlyAfterCommit() {
         org.springframework.transaction.support.TransactionSynchronizationManager.initSynchronization();
         try {
+            when(rooms.dissolve(org.mockito.ArgumentMatchers.eq("1234567"), any())).thenReturn(1);
             lifecycle.close("1234567");
+            verify(cleanupStore, never()).beginClose(any());
             verify(cleanupStore, never()).close(any());
             when(rooms.claimClose(org.mockito.ArgumentMatchers.eq("1234567"), any())).thenReturn(1);
             org.springframework.transaction.support.TransactionSynchronizationManager.getSynchronizations()
@@ -348,7 +350,7 @@ class RoomMemberServiceImplTest {
         UserAccountDO target = new UserAccountDO();
         target.setAccountType("REGULAR");
         target.setStatus("NORMAL");
-        when(accounts.getByUserId("30000000")).thenReturn(target);
+        when(accounts.lockRelationAccount("30000000")).thenReturn(target);
         when(snapshots.online("1234567", "30000000")).thenReturn(true);
         when(roleCache.adminsReady("1234567")).thenReturn(true);
         admins.addAdmin(owner, "30000000");
@@ -356,12 +358,25 @@ class RoomMemberServiceImplTest {
         verify(publisher).roleChanged("1234567", "30000000", RoomRole.ADMIN);
     }
 
+    /** 任命与注销按账号、房间顺序互斥，锁内发现已注销时禁止新增授权。 */
+    @Test
+    void cancelledTargetCannotBecomeAdmin() {
+        var target = new UserAccountDO();
+        target.setAccountType("REGULAR");
+        target.setStatus("CANCELLED");
+        when(accounts.lockRelationAccount("30000000")).thenReturn(target);
+        when(snapshots.online("1234567", "30000000")).thenReturn(true);
+        assertEquals(ErrorCode.TARGET_USER_UNAVAILABLE, assertThrows(BizException.class,
+                () -> admins.addAdmin(operator("10000000"), "30000000")).errorCode());
+        verify(relations, never()).add(any(), any(), any());
+    }
+
     @Test
     void deniesGuestAndOfflineAccounts() {
         UserAccountDO target = new UserAccountDO();
         target.setStatus("NORMAL");
         target.setAccountType("GUEST");
-        when(accounts.getByUserId("30000000")).thenReturn(target);
+        when(accounts.lockRelationAccount("30000000")).thenReturn(target);
         assertThrows(BizException.class, () -> admins.addAdmin(operator("10000000"), "30000000"));
         target.setAccountType("REGULAR");
         assertThrows(BizException.class, () -> admins.addAdmin(operator("10000000"), "30000000"));
@@ -377,7 +392,7 @@ class RoomMemberServiceImplTest {
         verify(roleCache).invalidateAdmins("1234567");
         verify(relations, never()).countAdmins(any());
         verify(publisher).roleChanged("1234567", "30000000", RoomRole.MEMBER);
-        verify(accounts, never()).getByUserId(any());
+        verify(accounts, never()).lockRelationAccount(any());
     }
 
     @Test

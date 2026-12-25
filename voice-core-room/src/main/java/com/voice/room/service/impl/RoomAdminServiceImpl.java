@@ -64,12 +64,14 @@ public class RoomAdminServiceImpl implements RoomAdminService {
     public void addAdmin(RoomSessionCommand operator, String targetUserId) {
         String room = operator.roomNo();
         transactions.executeWithoutResult(tx -> {
+            // 注销会释放所有授权，等待期间目标账号可能已经失效。
+            var target = access.lockAdminTarget(targetUserId);
             var row = lockForChange(operator, targetUserId);
             if (relations.isAdmin(room, targetUserId)) {
                 access.verifyOwner(operator);
                 return;
             }
-            access.checkTarget(room, targetUserId, relations.countAdmins(room));
+            access.checkTarget(room, targetUserId, relations.countAdmins(room), target);
             relations.add(room, targetUserId, operator.userId());
             history.record(row, operator.userId(), RoomOperationType.ADD_ADMIN,
                     null, java.util.Map.of("userId", targetUserId));

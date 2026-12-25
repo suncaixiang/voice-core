@@ -1,6 +1,10 @@
 package com.voice.room.service.impl;
 
+import com.voice.common.error.BizException;
+import com.voice.common.error.ErrorCode;
 import com.voice.common.text.AppClock;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 import com.voice.common.transaction.AfterCommit;
 import com.voice.room.dao.RoomAdminMapper;
 import com.voice.room.dao.RoomInfoMapper;
@@ -35,8 +39,13 @@ public class RoomLifecycleServiceImpl implements RoomLifecycleService {
     @Resource
     private RoomRtcRevoker rtc;
 
+    /** 统一提交解散状态和清理任务，只有提交成功后才通知房间成员。 */
     @Override
+    @Transactional(transactionManager = "userTransactionManager", propagation = Propagation.MANDATORY)
     public void close(String roomNo) {
+        if (rooms.dissolve(roomNo, AppClock.now()) != 1) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "房间已解散");
+        }
         // 库里的管理员边先清，再关 Redis，避免旧会话确认成功。
         blocks.clear(roomNo);
         relations.clear(roomNo);

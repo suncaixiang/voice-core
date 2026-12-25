@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS room_info (
   room_no         CHAR(7)      NOT NULL COMMENT '对外 7 位房间号，不回收',
   owner_user_id   CHAR(8)      NOT NULL COMMENT '房主，8 位用户号',
   room_name       TEXT         NOT NULL COMMENT '房间名称，4至30个可见字符，支持组合表情',
-  cover_key       VARCHAR(128) NULL COMMENT '封面对象键。空或未过审则客户端用默认图',
+  cover_key       VARCHAR(128) NULL COMMENT '最新提交的房间封面对象键',
   introduction    TEXT         NULL COMMENT '房间简介，最多200个可见字符',
   announcement    TEXT         NULL COMMENT '房间公告，最多300个可见字符',
   background_key  VARCHAR(128) NULL COMMENT '背景图对象键。从图库抄来，空则客户端用默认图',
@@ -87,7 +87,8 @@ CREATE TABLE IF NOT EXISTS room_admin (
   created    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间，UTC+3',
   modified   DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间，UTC+3',
   PRIMARY KEY (id),
-  UNIQUE KEY uk_room_user (room_no, user_id)
+  UNIQUE KEY uk_room_user (room_no, user_id),
+  KEY idx_user_room (user_id, room_no)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT '房间管理员';
 
 CREATE TABLE IF NOT EXISTS room_blacklist (
@@ -101,6 +102,22 @@ CREATE TABLE IF NOT EXISTS room_blacklist (
   UNIQUE KEY uk_room_user (room_no,user_id),
   KEY idx_room_id (room_no,id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='房间黑名单';
+
+CREATE TABLE IF NOT EXISTS room_dissolve_request (
+  id                BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
+  room_no           CHAR(7)      NOT NULL COMMENT '申请解散的7位房间号',
+  applicant_user_id CHAR(8)      NOT NULL COMMENT '申请人用户号',
+  review_status     VARCHAR(20)  NOT NULL DEFAULT 'PENDING' COMMENT '审核状态，见 RoomDissolveReviewStatus',
+  expire_time       DATETIME     NOT NULL COMMENT '申请到期时间，UTC+3',
+  reviewer_id       BIGINT       NULL COMMENT '运营处理人员主键，系统处理时为空',
+  review_remark     VARCHAR(500) NULL COMMENT '审核及解散处理备注',
+  reviewed_at       DATETIME     NULL COMMENT '申请处理完成时间，UTC+3',
+  created           DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '申请时间，UTC+3',
+  modified          DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间，UTC+3',
+  PRIMARY KEY (id),
+  KEY idx_room_request (room_no, id),
+  KEY idx_review_expire (review_status, expire_time, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT '房间解散申请';
 
 CREATE TABLE IF NOT EXISTS room_operation_log (
   id BIGINT NOT NULL AUTO_INCREMENT COMMENT '主键',

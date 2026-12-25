@@ -14,6 +14,8 @@ import com.voice.user.dataobject.UserMomentCommentDO;
 import com.voice.user.dataobject.UserMomentDO;
 import com.voice.user.dataobject.UserMomentImageDO;
 import com.voice.user.enums.MomentImageStatus;
+import com.voice.user.enums.MomentStatus;
+import java.util.Set;
 import com.voice.user.model.MomentImageView;
 import jakarta.annotation.Resource;
 import org.springframework.stereotype.Component;
@@ -72,27 +74,27 @@ public class MomentRowSupport {
         int pageNo = PageQuery.page(page);
         int pageSize = PageQuery.size(size);
         Page<UserMomentDO> result = moments.selectPage(new Page<>(pageNo, pageSize), wrapper);
-        return wrap(result.getRecords(), result.getTotal(), pageNo, pageSize);
+        return wrap(result.getRecords(), result.getTotal(), pageNo, pageSize, null);
     }
 
     /**
      * 已经查出的动态行补上作者和图。
      */
-    MomentRows wrap(List<UserMomentDO> rows, long total, int pageNo, int pageSize) {
+    private MomentRows wrap(List<UserMomentDO> rows, long total, int pageNo, int pageSize, String viewer) {
         // 这一页没有动态时不必再查作者和图片。
         if (rows.isEmpty()) {
             return new MomentRows(List.of(), Map.of(), Map.of(), total, pageNo, pageSize);
         }
         List<Long> ids = rows.stream().map(UserMomentDO::getId).toList();
         return new MomentRows(rows, accountsByUserId(rows.stream().map(UserMomentDO::getUserId).toList()),
-                groupImages(ids), total, pageNo, pageSize);
+                groupImages(ids, previews(rows, viewer)), total, pageNo, pageSize);
     }
 
     /**
      * 游标本页不需要总数和页码。作者和图仍按这一页装配。
      */
-    MomentRows wrap(List<UserMomentDO> rows) {
-        return wrap(rows, 0, 0, rows.size());
+    MomentRows wrap(List<UserMomentDO> rows, String viewer) {
+        return wrap(rows, 0, 0, rows.size(), viewer);
     }
 
     /**
@@ -125,6 +127,11 @@ public class MomentRowSupport {
      * 按审核结果选出展示用对象键。
      */
     List<MomentImageView> imageViews(List<UserMomentImageDO> momentImages) {
+        return imageViews(momentImages, java.util.Collections.emptySet());
+    }
+
+    /** 仅作者的待审帖整组展示原图，已完成的动态逐张按审核结果展示。 */
+    List<MomentImageView> imageViews(List<UserMomentImageDO> momentImages, Set<Long> previews) {
         // 没有图片时不查默认图，列表项保持空。
         if (momentImages == null || momentImages.isEmpty()) {
             return List.of();
@@ -134,14 +141,15 @@ public class MomentRowSupport {
         boolean loaded = false;
         List<MomentImageView> items = new ArrayList<>(momentImages.size());
         for (UserMomentImageDO image : momentImages) {
-            if (!loaded && !MomentImageStatus.PASSED.matches(image.getStatus())) {
+            boolean original = previews.contains(image.getMomentId()) || MomentImageStatus.PASSED.matches(image.getStatus());
+            if (!loaded && !original) {
                 defaultKey = userSettings.defaultImage(ImageScene.MOMENT, null);
                 loaded = true;
             }
             MomentImageView item = new MomentImageView();
             item.setSort(image.getSort());
             item.setStatus(image.getStatus());
-            item.setObjectKey(displayKey(image, defaultKey));
+            item.setObjectKey(original ? image.getObjectKey() : defaultKey);
             items.add(item);
         }
         return items;
@@ -183,19 +191,23 @@ public class MomentRowSupport {
         return result;
     }
 
-    /**
-     * 只有明确通过的图片可以展示原图。
-     */
-    private static String displayKey(UserMomentImageDO image, String defaultKey) {
-        // 待审、拒绝及意外状态都不能泄露原始对象键。
-        return MomentImageStatus.PASSED.matches(image.getStatus()) ? image.getObjectKey() : defaultKey;
+    /** 预览权限按动态主键隔离，一页内不能把其他人的图也放行。 */
+    static Set<Long> previews(List<UserMomentDO> rows, String viewer) {
+        Set<Long> result = new LinkedHashSet<>();
+        for (var row : rows) {
+            if (viewer != null && viewer.equals(row.getUserId()) && MomentStatus.PENDING.matches(row.getStatus())) {
+                result.add(row.getId());
+            }
+        }
+        return result;
     }
 
-    private Map<Long, List<MomentImageView>> groupImages(List<Long> momentIds) {
+    /** 整页只查一次图片。 */
+    private Map<Long, List<MomentImageView>> groupImages(List<Long> momentIds, Set<Long> previews) {
         Map<Long, List<MomentImageView>> grouped = new ConcurrentHashMap<>();
         // 一张动态有多张图，按动态主键归堆，组装列表时不用再按帖过滤。
         List<UserMomentImageDO> batch = images.listByMomentIds(momentIds);
-        List<MomentImageView> views = imageViews(batch);
+        List<MomentImageView> views = imageViews(batch, previews);
         for (int i = 0; i < batch.size(); i++) {
             grouped.computeIfAbsent(batch.get(i).getMomentId(), key -> new ArrayList<>()).add(views.get(i));
         }

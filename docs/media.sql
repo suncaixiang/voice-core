@@ -21,8 +21,8 @@ DROP TABLE IF EXISTS media_change_request;
 
 CREATE TABLE IF NOT EXISTS media_change_request (
   id            BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
-  user_id       CHAR(8)      NOT NULL COMMENT 'App用户，8 位用户号',
-  scene         VARCHAR(32)  NOT NULL COMMENT 'AVATAR、BACKGROUND',
+  user_id       CHAR(8)      NULL COMMENT '提交人用户号，运营代建房间时为空',
+  scene         VARCHAR(32)  NOT NULL COMMENT 'AVATAR、BACKGROUND、ROOM_COVER',
   resource_id   BIGINT       NOT NULL COMMENT 'media_resource.id',
   review_id     BIGINT       NULL COMMENT '本次换图绑定的审核单，旧的已结束申请可为空',
   object_key    VARCHAR(128) NOT NULL COMMENT '新对象键',
@@ -33,8 +33,9 @@ CREATE TABLE IF NOT EXISTS media_change_request (
   PRIMARY KEY (id),
   UNIQUE KEY uk_change_review (review_id),
   KEY idx_user_scene_status (user_id, scene, status),
+  KEY idx_change_previous_key (previous_key),
   KEY idx_resource (resource_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT 'App用户的头像和背景图变更';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT '头像、个人背景和房间封面变更';
 
 CREATE TABLE IF NOT EXISTS media_review_record (
   id                 BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',

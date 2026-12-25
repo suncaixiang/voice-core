@@ -19,6 +19,16 @@ import java.util.List;
  */
 @Mapper
 public interface UserAccountMapper extends BaseMapper<UserAccountDO> {
+    /** 按用户号顺序锁定本批注销涉及的账号，与双人关系变更采用相同顺序。 */
+    @Select("""
+            <script>
+            SELECT user_id, account_type, status FROM user_account WHERE user_id IN
+            <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+            ORDER BY user_id FOR UPDATE
+            </script>
+            """)
+    List<UserAccountDO> lockCancellationAccounts(@Param("ids") List<String> ids);
+
     /**
      * 查询这台设备上仍可使用的游客。
      *
@@ -155,13 +165,13 @@ public interface UserAccountMapper extends BaseMapper<UserAccountDO> {
             """)
     List<UserAccountDO> listOnlineProfiles(@Param("userIds") List<String> userIds);
 
-    /** 批量读取可展示的账号头像。仅取公开键，不查询待审申请及其他个人资料。调用方保证列表非空。 */
+    /** 批量读取可展示的账号头像。只取公开键和选择默认图所需的性别。调用方保证列表非空。 */
     @Select("""
             <script>
-            SELECT user_id, avatar_key FROM user_account
+            SELECT user_id, avatar_key, gender FROM user_account
             WHERE user_id IN
             <foreach collection="userIds" item="id" open="(" separator="," close=")">#{id}</foreach>
-              AND status IN ('NORMAL', 'INCOMPLETE') AND avatar_key IS NOT NULL
+              AND status IN ('NORMAL', 'INCOMPLETE')
             </script>
             """)
     List<UserAccountDO> listPublicAvatars(@Param("userIds") List<String> userIds);
@@ -212,7 +222,7 @@ public interface UserAccountMapper extends BaseMapper<UserAccountDO> {
     UserAccountDO lockImages(@Param("userId") String userId);
 
     /**
-     * 锁定账号，关系写入和统计校准使用同一把锁。涉及两个账号时按 8 位号升序加锁。
+     * 锁定账号，第三方身份变更、关系写入和统计校准共用账号行锁。涉及两个账号时按 8 位号升序加锁。
      */
     @Select("SELECT id, user_id, status, account_type FROM user_account WHERE user_id = #{userId} FOR UPDATE")
     UserAccountDO lockRelationAccount(@Param("userId") String userId);
@@ -250,7 +260,7 @@ public interface UserAccountMapper extends BaseMapper<UserAccountDO> {
      * @param time   本次登录成功时间，GMT+3
      * @return 更新行数
      */
-    @Update("UPDATE user_account SET last_login_at = #{time} WHERE user_id = #{userId}")
+    @Update("UPDATE user_account SET last_login_at = #{time} WHERE user_id = #{userId} AND status != 'CANCELLED'")
     int updateLastLoginAt(@Param("userId") String userId, @Param("time") LocalDateTime time);
 
     /**

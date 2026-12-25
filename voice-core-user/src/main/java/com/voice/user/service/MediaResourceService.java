@@ -4,6 +4,8 @@ import com.voice.infrastructure.media.ImageScene;
 import com.voice.infrastructure.media.model.MediaUpload;
 import com.voice.infrastructure.media.model.StoredObject;
 import com.voice.user.dataobject.MediaResourceDO;
+import com.voice.user.enums.MediaResourceStatus;
+import com.voice.user.model.RoomCoverImage;
 
 import java.util.List;
 
@@ -52,11 +54,15 @@ public interface MediaResourceService {
      */
     List<MediaResourceDO> list(ImageScene scene, List<String> objectKeys);
 
+    /** 按当前封面对象键批量取提交人和仍可公开的回退图。 */
+    List<RoomCoverImage> listCovers(List<String> objectKeys);
+
     /**
      * 审核结束。通过改为 PASSED，拒绝改为 REJECTED。已经是目标状态时不改。人工可以覆盖机审结论。
      *
      * @param resourceId 资源主键
      * @param passed     是否通过
+     * @return 加锁时的资源状态，用于判断公开展示是否变化
      */
-    void complete(long resourceId, boolean passed);
+    MediaResourceStatus complete(long resourceId, boolean passed);
 }

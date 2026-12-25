@@ -5,6 +5,7 @@ import org.springframework.stereotype.Service;
 import com.voice.common.error.BizException;
 import com.voice.common.error.ErrorCode;
 import com.voice.room.dataobject.RoomInfoDO;
+import com.voice.user.dataobject.MediaResourceDO;
 import com.voice.room.enums.RoomInfoField;
 import com.voice.room.enums.RoomOperationType;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -12,7 +13,6 @@ import org.springframework.transaction.PlatformTransactionManager;
 import com.voice.room.dao.RoomInfoMapper;
 import com.voice.user.service.MediaResourceService;
 import com.voice.config.service.SensitiveWordService;
-import com.voice.user.service.MediaReviewService;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.voice.room.model.command.RoomInfoCommand;
@@ -50,7 +50,7 @@ public class RoomInfoServiceImpl implements RoomInfoService {
     private SensitiveWordService sensitiveWords;
     /** 封面审核。 */
     @Resource
-    private MediaReviewService reviews;
+    private RoomCoverWriter covers;
 
     /** 文本预处理完成后才向用户库借用写连接。 */
     @Resource
@@ -60,7 +60,7 @@ public class RoomInfoServiceImpl implements RoomInfoService {
     @Override
     public void update(RoomSessionCommand operator, RoomInfoCommand command) {
         String key = command.getCoverKey();
-        if (key == null || key.isBlank()) {
+        if (key != null && key.isBlank()) {
             throw new BizException(ErrorCode.BAD_REQUEST, "请上传封面");
         }
         var support = new RoomInfoSupport(resources, sensitiveWords);
@@ -86,16 +86,15 @@ public class RoomInfoServiceImpl implements RoomInfoService {
     /** 按锁内最新值计算资料差异，变更记录和通知与资料更新同事务提交。 */
     private void save(RoomSessionCommand operator, RoomInfoSupport support, RoomInfoDO next, String original) {
         RoomInfoDO room = lockForEdit(operator, original);
-        String key = next.getCoverKey();
-        var cover = key.equals(room.getCoverKey()) ? null : support.requireUploadedCover(key);
+        var cover = prepareCover(room, next, support);
         var changes = new Changes();
         changes.compare(RoomInfoField.ROOM_NAME, room.getRoomName(), next.getRoomName());
         changes.compare(RoomInfoField.INTRODUCTION, room.getIntroduction(), next.getIntroduction());
         changes.compare(RoomInfoField.ANNOUNCEMENT, room.getAnnouncement(), next.getAnnouncement());
         if (cover != null) {
-            changes.cover(room.getCoverKey(), key);
+            changes.cover(room.getCoverKey(), next.getCoverKey());
         }
-        if (changes.fields.isEmpty()) {
+        if (cover == null && changes.fields.isEmpty()) {
             return;
         }
         // 只用本次锁定行的原更新时间作为写入条件，新时间由数据库维护。
@@ -104,10 +103,25 @@ public class RoomInfoServiceImpl implements RoomInfoService {
             throw new BizException(ErrorCode.CONFLICT, "房间资料已更新，请刷新后重新编辑");
         }
         if (cover != null) {
-            reviews.runMachine(List.of(reviews.open(cover)));
+            covers.submit(operator.userId(), room.getCoverKey(), cover);
         }
         history.record(room, operator.userId(), RoomOperationType.UPDATE_INFO, changes.before, changes.after);
-        publisher.changed(room.getRoomNo(), changes.fields.toArray(RoomInfoField[]::new));
+        if (!changes.fields.isEmpty()) {
+            publisher.changed(room.getRoomNo(), changes.fields.toArray(RoomInfoField[]::new));
+        }
+    }
+
+    /** 省略封面时沿用锁内最新提交，其他编辑者无需取到待审原图键。 */
+    private static MediaResourceDO prepareCover(RoomInfoDO room, RoomInfoDO next, RoomInfoSupport support) {
+        String key = next.getCoverKey();
+        if (key != null && !key.equals(room.getCoverKey())) {
+            return support.requireUploadedCover(key);
+        }
+        if (room.getCoverKey() == null || room.getCoverKey().isBlank()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "请上传封面");
+        }
+        next.setCoverKey(room.getCoverKey());
+        return null;
     }
 
     /**
@@ -134,11 +148,10 @@ public class RoomInfoServiceImpl implements RoomInfoService {
             }
         }
 
-        /** 换图日志保留原图键，广播只登记待重新计算的展示地址。 */
+        /** 换图仅记录审计，审核结论改变公开图时再通知。 */
         void cover(String previous, String current) {
             before.put(COVER_KEY, previous);
             after.put(COVER_KEY, current);
-            fields.add(RoomInfoField.COVER_URL);
         }
     }
 }

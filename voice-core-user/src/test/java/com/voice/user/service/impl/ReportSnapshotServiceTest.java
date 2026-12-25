@@ -54,6 +54,11 @@ class ReportSnapshotServiceTest {
         account.setUserId("10000002");
         when(accounts.getByUserId("10000002")).thenReturn(account);
         ReflectionTestUtils.setField(snapshots, "accounts", accounts);
+        var display = new ProfileImageDisplayServiceImpl();
+        var defaults = mock(UserSettingService.class);
+        when(defaults.defaultImage(ImageScene.BACKGROUND, null)).thenReturn("public-default");
+        ReflectionTestUtils.setField(display, "settings", defaults);
+        ReflectionTestUtils.setField(snapshots, "profileImages", display);
         ReflectionTestUtils.setField(snapshots, "rooms", rooms);
         var moments = mock(UserMomentMapper.class);
         moment.setId(12L);
@@ -123,7 +128,9 @@ class ReportSnapshotServiceTest {
         assertEquals("0123456", snapshots.capture(request).getRoomNo());
         verify(rooms).requireActive("0123456");
         request.setSource(ReportSource.PRIVATE_CHAT_USER);
-        assertNull(snapshots.capture(request).getRoomNo());
+        var saved = snapshots.capture(request);
+        assertNull(saved.getRoomNo());
+        assertEquals("public-default", saved.getBackgroundKey());
     }
 
     /** 公屏消息只保留选中的原文并关联真实房号，不能举报自己。 */

@@ -133,7 +133,7 @@ public class MomentViewSupport {
      */
     private PageResult<MomentView> momentPage(List<UserMomentDO> fetched, int pageSize, String viewerUserId, String viewerStatus) {
         List<UserMomentDO> page = CursorPages.pageRows(fetched, pageSize);
-        List<MomentView> items = toClient(rows.wrap(page), viewerUserId, viewerStatus);
+        List<MomentView> items = toClient(rows.wrap(page, viewerUserId), viewerUserId, viewerStatus);
         // 游标取裁过的本页最后一条，不要用多取的那一条。
         return CursorPages.page(fetched.size(), pageSize, page, UserMomentDO::getCreated, UserMomentDO::getId, items);
     }
@@ -164,7 +164,8 @@ public class MomentViewSupport {
      */
     MomentView detailView(UserMomentDO row, UserAccountDO author, List<UserMomentImageDO> momentImages, boolean liked,
                       String viewerUserId, String viewerStatus, UserRelationStatus relation) {
-        return MomentViewAssembler.viewOf(row, author, rows.imageViews(momentImages), liked, viewerUserId, viewerStatus, relation);
+        return MomentViewAssembler.viewOf(row, author, rows.imageViews(momentImages,
+                MomentRowSupport.previews(List.of(row), viewerUserId)), liked, viewerUserId, viewerStatus, relation);
     }
 
     /**

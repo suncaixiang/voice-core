@@ -19,6 +19,14 @@ import java.util.List;
  */
 @Mapper
 public interface UserImAccountMapper extends BaseMapper<UserImAccountDO> {
+    /** 与正式账号注销一起提交，远端尚未注册或本地记录缺失也要确保能重试删除。 */
+    @org.apache.ibatis.annotations.Insert("""
+            INSERT INTO user_im_account(user_id, im_user_id, register_status)
+            VALUES (#{userId}, #{username}, 'DELETE_PENDING')
+            ON DUPLICATE KEY UPDATE register_status = 'DELETE_PENDING'
+            """)
+    void scheduleDeletion(@Param("userId") String userId, @Param("username") String username);
+
     /**
      * 按 8 位用户号读取。
      */
@@ -26,11 +34,11 @@ public interface UserImAccountMapper extends BaseMapper<UserImAccountDO> {
     UserImAccountDO getByUserId(@Param("userId") String userId);
 
     /**
-     * 待注册或失败的行，按主键往后扫。
+     * 待注册、失败或待删除的行，按主键往后扫。
      */
     @Select("""
             SELECT * FROM user_im_account
-            WHERE register_status IN ('PENDING', 'FAILED')
+            WHERE register_status IN ('PENDING', 'FAILED', 'DELETE_PENDING')
               AND id > #{afterId}
             ORDER BY id
             LIMIT #{limit}

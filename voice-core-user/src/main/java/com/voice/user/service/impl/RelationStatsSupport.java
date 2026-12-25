@@ -20,6 +20,16 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 @Component
 final class RelationStatsSupport {
+    /** 注销时分批重算，调用方已按用户号升序锁定所有相关账号。 */
+    void recalculateBatch(List<String> users, LocalDateTime now) {
+        for (int start = 0; start < users.size(); start += 200) {
+            var rows = stats.countRelations(users.subList(start, Math.min(start + 200, users.size())));
+            if (!rows.isEmpty()) {
+                stats.replaceBatch(rows, now);
+            }
+        }
+    }
+
     /** 用户统计行。 */
     private final UserStatisticsMapper stats;
     /** 统计行缺失或需要校准时读取的关系边。 */

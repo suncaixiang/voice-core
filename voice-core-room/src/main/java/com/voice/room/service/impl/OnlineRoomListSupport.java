@@ -55,11 +55,11 @@ class OnlineRoomListSupport {
         CursorCodec.Cursor cursor = decode(query == null ? null : query.getCursor());
         String start = cursor == null ? "" : roomNo(-cursor.millis() - 1);
         String after = cursor == null ? "" : roomNo(cursor.id());
-        return collect(size, start, after);
+        return collect(size, start, after, query == null ? null : query.getViewerUserId());
     }
 
     /** 按游标顺序补足本页，只有最终返回时才打乱顺序。 */
-    private PageResult<RoomView> collect(int size, String first, String previous) {
+    private PageResult<RoomView> collect(int size, String first, String previous, String viewer) {
         int limit = CursorPages.fetchSize(size);
         String start = first;
         String after = previous;
@@ -73,7 +73,7 @@ class OnlineRoomListSupport {
                 RoomInfoDO room = active.get(row.roomNo());
                 if (room != null && page.size() == size) {
                     // 多读的第一间有效房留给下一页，游标不能跟着展示顺序打乱。
-                    return result(page, previews, encode(start, after));
+                    return result(page, previews, viewer, encode(start, after));
                 }
                 if (room != null) {
                     page.add(room);
@@ -82,11 +82,11 @@ class OnlineRoomListSupport {
                 after = row.roomNo();
             }
             if (rows.size() < limit) {
-                return result(page, previews, null);
+                return result(page, previews, viewer, null);
             }
         }
         // 达到扫描上限时保留最后检查的位置，避免反复访问同一批失效房间。
-        return result(page, previews, encode(start, after));
+        return result(page, previews, viewer, encode(start, after));
     }
 
     /** 只用第一批的首个房间号作为起点。即使它已过期也保留其位置，避免绕回时重复。 */
@@ -105,9 +105,9 @@ class OnlineRoomListSupport {
     }
 
     /** 首屏能装下全部房间时也要随机展示。只为本页装配封面、国旗和头像。 */
-    private PageResult<RoomView> result(List<RoomInfoDO> page, Map<String, RoomOnlinePreview> previews, String next) {
+    private PageResult<RoomView> result(List<RoomInfoDO> page, Map<String, RoomOnlinePreview> previews, String viewer, String next) {
         Collections.shuffle(page, ThreadLocalRandom.current());
-        return new PageResult<>(cards.list(page, previews), next);
+        return new PageResult<>(cards.list(page, previews, viewer), next);
     }
 
     /** 时间位用负值记录随机起点，数字位记录最后扫描的房间，区分其他列表的游标。 */

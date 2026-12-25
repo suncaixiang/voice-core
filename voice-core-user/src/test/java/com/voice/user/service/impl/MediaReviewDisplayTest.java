@@ -1,8 +1,8 @@
 package com.voice.user.service.impl;
 
-import org.springframework.context.ApplicationEventPublisher;
-import com.voice.user.dao.MediaReviewRecordMapper;
-import com.voice.user.model.CoverReviewed;
+import com.voice.user.dataobject.UserMomentDO;
+import com.voice.user.model.ProfileImageRow;
+import com.voice.user.enums.ImageReviewStatus;
 import com.voice.common.error.BizException;
 import com.voice.config.service.SensitiveWordService;
 import com.voice.config.service.UserSettingService;
@@ -60,7 +60,6 @@ class MediaReviewDisplayTest {
         ReflectionTestUtils.setField(service, "accounts", accounts);
         ReflectionTestUtils.setField(service, "changes", changes);
         ReflectionTestUtils.setField(service, "resources", resources);
-        ReflectionTestUtils.setField(service, "userSettings", settings);
         account.setId(1L);
         account.setUserId("10000001");
         account.setGender("FEMALE");
@@ -68,9 +67,62 @@ class MediaReviewDisplayTest {
         when(changes.findUserId(7L)).thenReturn(account.getUserId());
     }
 
-    /** 换图提交当次就隐藏旧图，首次完善性别时按本次提交值选择默认图。 */
+    /** 临时拒绝一张不提前遮挡作者的预览，整帖完成时才替换。 */
     @Test
-    void submissionReturnsDefaultAndBindsReview() {
+    void previewEndsWithPostReview() {
+        var rows = new MomentRowSupport();
+        ReflectionTestUtils.setField(rows, "userSettings", settings);
+        when(settings.defaultImage(ImageScene.MOMENT, null)).thenReturn("default");
+        var post = new UserMomentDO();
+        post.setUserId("10000001");
+        post.setId(4L);
+        post.setStatus("PENDING");
+        var image = new UserMomentImageDO();
+        image.setMomentId(4L);
+        image.setObjectKey("original");
+        image.setStatus("REJECTED");
+        var own = MomentRowSupport.previews(List.of(post), "10000001");
+        assertEquals("original", rows.imageViews(List.of(image), own).getFirst().getObjectKey());
+        verifyNoInteractions(settings);
+        var others = MomentRowSupport.previews(List.of(post), "10000002");
+        assertEquals("default", rows.imageViews(List.of(image), others).getFirst().getObjectKey());
+        post.setStatus("COMPLETED");
+        var completed = MomentRowSupport.previews(List.of(post), "10000001");
+        assertEquals("default", rows.imageViews(List.of(image), completed).getFirst().getObjectKey());
+    }
+
+    /** 背景待审只给本人提供原图和编辑键，拒绝后不再返回原始键。 */
+    @Test
+    void backgroundChangesArePrivateUntilApproved() {
+        var display = new ProfileImageDisplayServiceImpl();
+        ReflectionTestUtils.setField(display, "settings", settings);
+        ReflectionTestUtils.setField(display, "changes", changes);
+        var row = new ProfileImageRow();
+        row.setScene("BACKGROUND");
+        row.setObjectKey("new");
+        row.setResourceStatus("REVIEWING");
+        when(changes.currentImages("me")).thenReturn(List.of(row));
+        when(settings.defaultImage(ImageScene.BACKGROUND, "FEMALE")).thenReturn("default");
+        var other = display.profile("other", "me", "FEMALE", null, "old").background();
+        assertEquals("old", other.displayKey());
+        assertNull(other.objectKey());
+        assertNull(other.reviewStatus());
+        verifyNoInteractions(changes);
+        var own = display.profile("me", "me", "FEMALE", null, "old").background();
+        assertEquals("new", own.displayKey());
+        assertEquals("new", own.objectKey());
+        assertEquals(ImageReviewStatus.PENDING, own.reviewStatus());
+        row.setResourceStatus("REJECTED");
+        var denied = display.profile("me", "me", "FEMALE", null, null).background();
+        assertEquals("default", denied.displayKey());
+        assertNull(denied.objectKey());
+        assertEquals(ImageReviewStatus.REJECTED, denied.reviewStatus());
+        assertEquals("default", display.profile("other", "me", "FEMALE", null, null).background().displayKey());
+    }
+
+    /** 换图只绑定审核单，不覆盖当前仍可展示的公开图。 */
+    @Test
+    void submissionKeepsPublicImageAndBindsReview() {
         var writer = new ProfileImageWriter();
         var profiles = new AccountProfileWriter(accounts, null, mock(SensitiveWordService.class), null, writer, null);
         ReflectionTestUtils.setField(writer, "accounts", accounts);
@@ -79,20 +131,18 @@ class MediaReviewDisplayTest {
         ReflectionTestUtils.setField(writer, "mediaReviews", reviews);
         ReflectionTestUtils.setField(writer, "mediaChanges", applications);
         ReflectionTestUtils.setField(writer, "mediaResources", resources);
-        ReflectionTestUtils.setField(writer, "userSettings", settings);
         String key = "avatar/20261216/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png";
         MediaResourceDO image = new MediaResourceDO();
         image.setObjectKey(key);
         account.setAvatarKey("old");
         when(resources.find(ImageScene.AVATAR, key)).thenReturn(image);
         when(reviews.open(image)).thenReturn(7L);
-        when(settings.defaultImage(ImageScene.AVATAR, "MALE")).thenReturn("default");
         var request = new CompleteProfileCommand("Alice", null, key, null, "MALE", "2000-01-01", null);
         account.setStatus("NORMAL");
         when(accounts.lockProfile(account.getUserId())).thenReturn(account);
         when(accounts.updateProfile(org.mockito.ArgumentMatchers.eq(account.getUserId()), any())).thenReturn(1);
         profiles.updateProfile(account.getUserId(), request);
-        verify(accounts).updateAvatarKey(1L, "default");
+        verify(accounts, never()).updateAvatarKey(org.mockito.ArgumentMatchers.anyLong(), any());
         verify(applications).submit(account.getUserId(), ImageScene.AVATAR, image, "old", 7L);
         verify(reviews).runMachine(List.of(7L));
     }
@@ -101,14 +151,13 @@ class MediaReviewDisplayTest {
     @Test
     void avatarCanBeWithdrawnByHuman() {
         MediaChangeRequestDO row = application("AVATAR");
-        when(settings.defaultImage(ImageScene.AVATAR, "FEMALE")).thenReturn("default");
-        service.complete(new MediaReviewDecision(7L, 8L, true, false));
+        service.complete(new MediaReviewDecision(7L, 8L, true, "original", null));
         verify(accounts).updateAvatarKey(1L, "original");
         verify(changes, never()).finish(row);
         assertEquals("REVIEWING", row.getStatus());
         account.setAvatarKey("original");
-        service.complete(new MediaReviewDecision(7L, 8L, false, true));
-        verify(accounts).updateAvatarKey(1L, "default");
+        service.complete(new MediaReviewDecision(7L, 8L, false, "original", 9L));
+        verify(accounts).updateAvatarKey(1L, null);
         assertEquals("REJECTED", row.getStatus());
         verify(changes).finish(row);
     }
@@ -118,9 +167,9 @@ class MediaReviewDisplayTest {
     void backgroundMayBeRestoredAfterMachineRejection() {
         MediaChangeRequestDO row = application("BACKGROUND");
         account.setBackgroundKey("old");
-        service.complete(new MediaReviewDecision(7L, 8L, false, false));
+        service.complete(new MediaReviewDecision(7L, 8L, false, "original", null));
         verify(accounts).updateBackgroundKey(1L, null);
-        service.complete(new MediaReviewDecision(7L, 8L, true, true));
+        service.complete(new MediaReviewDecision(7L, 8L, true, "original", 9L));
         verify(accounts).updateBackgroundKey(1L, "original");
         assertEquals("PASSED", row.getStatus());
     }
@@ -130,42 +179,67 @@ class MediaReviewDisplayTest {
     void sameApprovalClosesApplicationWithoutRewritingProfile() {
         MediaChangeRequestDO row = application("AVATAR");
         account.setAvatarKey("original");
-        service.complete(new MediaReviewDecision(7L, 8L, true, true));
+        service.complete(new MediaReviewDecision(7L, 8L, true, "original", 9L));
         verify(accounts, never()).updateAvatarKey(1L, "original");
         assertEquals("PASSED", row.getStatus());
+    }
+
+    /** 新图待审期间，之前的机审通过图仍可被人工撤回，但绝不能覆盖新图。 */
+    @Test
+    void revocationOnlyRemovesThePreviousPublicImage() {
+        var old = application("BACKGROUND");
+        when(changes.latestId(account.getUserId(), "BACKGROUND")).thenReturn(6L);
+        account.setBackgroundKey("original");
+        service.complete(new MediaReviewDecision(7L, 8L, false, "original", 9L));
+        verify(accounts).updateBackgroundKey(1L, null);
+        verify(changes).finish(old);
+        verify(changes, never()).listReviewing(any(), any());
+    }
+
+    /** 换图保留已公开申请，释放中间待审图。主动清除也要取消最后一条人工结论的展示。 */
+    @Test
+    void retainsOnlyThePublicFallbackAndClearsFinishedImages() {
+        var published = application("AVATAR");
+        published.setResourceId(8L);
+        var pending = new MediaChangeRequestDO();
+        pending.setObjectKey("pending");
+        pending.setResourceId(9L);
+        when(changes.listReviewing(account.getUserId(), "AVATAR")).thenReturn(List.of(published, pending));
+        var replacement = new MediaResourceDO();
+        replacement.setObjectKey("new");
+        replacement.setId(10L);
+        service.submit(account.getUserId(), ImageScene.AVATAR, replacement, "original", 11L);
+        verify(resources, never()).markUploaded(8L);
+        verify(resources).markUploaded(9L);
+        assertEquals("CANCELLED", pending.getStatus());
+        assertEquals("REVIEWING", published.getStatus());
+        when(changes.listReviewing(account.getUserId(), "AVATAR")).thenReturn(List.of());
+        service.cancelOpen(account.getUserId(), ImageScene.AVATAR);
+        verify(changes).clearFinished(5L);
     }
 
     /** 用户取消或重提后，旧单不能改动已绑定其他申请的资源。 */
     @Test
     void supersededReviewNeverWritesImage() {
-        service.complete(new MediaReviewDecision(7L, 8L, true, false));
-        assertThrows(BizException.class, () -> service.complete(new MediaReviewDecision(7L, 8L, false, true)));
+        service.complete(new MediaReviewDecision(7L, 8L, true, "original", null));
+        assertThrows(BizException.class, () -> service.complete(new MediaReviewDecision(7L, 8L, false, "original", 9L)));
         verifyNoInteractions(resources, settings);
         verify(accounts, never()).updateAvatarKey(1L, "original");
     }
 
-    /** 人工改判当前封面时传递审核人，重复写入同一结论不触发通知。 */
+    /** 相同结论返回锁内原状态，房间据此判断是否需要广播。 */
     @Test
-    void coverReviewKeepsReviewer() {
+    void sameDecisionDoesNotWriteTwice() {
         var mapper = mock(MediaResourceMapper.class);
-        when(mapper.applyReview(org.mockito.ArgumentMatchers.anyLong(), any(), any())).thenReturn(1);
-        var reviews = mock(MediaReviewRecordMapper.class);
-        var events = mock(ApplicationEventPublisher.class);
         var images = new MediaResourceServiceImpl();
         ReflectionTestUtils.setField(images, "resources", mapper);
-        ReflectionTestUtils.setField(images, "reviews", reviews);
-        ReflectionTestUtils.setField(images, "events", events);
         var image = new MediaResourceDO();
-        image.setId(8L);
-        image.setScene("ROOM_COVER");
-        image.setObjectKey("cover");
         image.setStatus("REJECTED");
         when(mapper.lock(8L)).thenReturn(image);
-        when(reviews.reviewer(8L)).thenReturn(9L);
-        images.complete(8L, true);
-        images.complete(8L, true);
-        verify(events).publishEvent(new CoverReviewed("cover", "REJECTED", "PASSED", 9L));
-        org.mockito.Mockito.verifyNoMoreInteractions(events);
+        when(mapper.applyReview(8L, "REJECTED", "PASSED")).thenReturn(1);
+        assertEquals(com.voice.user.enums.MediaResourceStatus.REJECTED, images.complete(8L, true));
+        assertEquals(com.voice.user.enums.MediaResourceStatus.PASSED, images.complete(8L, true));
+        verify(mapper).applyReview(8L, "REJECTED", "PASSED");
     }
 
     /** 人工可以双向纠正资源状态，待上传资源不能直接放行。 */
@@ -214,6 +288,9 @@ class MediaReviewDisplayTest {
     /** 构造当前有效的换图申请。 */
     private MediaChangeRequestDO application(String scene) {
         MediaChangeRequestDO row = new MediaChangeRequestDO();
+        row.setId(5L);
+        row.setUserId(account.getUserId());
+        when(changes.latestId(account.getUserId(), scene)).thenReturn(5L);
         row.setScene(scene);
         row.setObjectKey("original");
         row.setStatus("REVIEWING");

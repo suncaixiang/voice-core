@@ -37,6 +37,12 @@ public enum RoomOperationType {
     UPDATE_COUNTRY,
     /** 封面审核。 */
     COVER_REVIEW,
+    /** 房主申请解散。 */
+    DISSOLVE_APPLY,
+    /** 人工审核通过或到期自动通过。 */
+    DISSOLVE_APPROVE,
+    /** 运营拒绝解散申请。 */
+    DISSOLVE_REJECT,
     /** 解散。 */
     DISSOLVE;
 }

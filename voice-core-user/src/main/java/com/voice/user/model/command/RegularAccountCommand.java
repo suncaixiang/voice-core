@@ -1,5 +1,6 @@
 package com.voice.user.model.command;
 
+import com.voice.user.enums.LoginMethod;
 import lombok.Data;
 
 /**
@@ -10,7 +11,7 @@ import lombok.Data;
 @Data
 public class RegularAccountCommand {
     /** 登录方式。 */
-    private String provider;
+    private LoginMethod provider;
     /** 平台侧用户号。 */
     private String subject;
     /** 平台邮箱。没有时为空。 */

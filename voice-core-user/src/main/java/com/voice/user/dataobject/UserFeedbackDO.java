@@ -31,6 +31,17 @@ public class UserFeedbackDO extends AbstractObject {
     private String description;
     /** 选填的 WhatsApp 号码，按字符串保存。 */
     private String whatsapp;
+    /** 提交时的 App 版本。 */
+    private String appVersion;
+    /** 提交时的客户端平台，IOS 或 ANDROID。 */
+    private String platform;
+    /** 提交时的手机机型。 */
+    private String deviceModel;
+    /** 提交时的操作系统版本。 */
+    private String osVersion;
+    /** 提交时的客户端语言标签。 */
+    @TableField("client_language")
+    private String language;
     /** 只保存按提交顺序排列的对象键 JSON 数组，文件元数据从资源表读取。 */
     @TableField("attachments")
     private String attachmentKeys;

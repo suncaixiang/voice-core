@@ -8,6 +8,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import com.voice.infrastructure.media.ImageScene;
 import com.voice.user.service.MomentImageReviewService;
 import com.voice.user.service.MediaChangeService;
+import com.voice.user.service.RoomCoverReviewService;
 import com.voice.infrastructure.contentsecurity.enums.ModerationStatus;
 import com.voice.infrastructure.contentsecurity.model.ImageModerationResult;
 import com.voice.user.dao.MediaReviewRecordMapper;
@@ -32,6 +33,8 @@ import static org.mockito.Mockito.when;
 class MediaReviewConcurrencyTest {
     /** 资料、动态及封面的独立业务回调。 */
     private final MediaChangeService changes = mock(MediaChangeService.class);
+    /** 按当前封面匹配房间，独立于个人申请。 */
+    private final RoomCoverReviewService covers = mock(RoomCoverReviewService.class);
     /** 处理单图关联动态的变更。 */
     private final MomentImageReviewService moments = mock(MomentImageReviewService.class);
 
@@ -39,7 +42,7 @@ class MediaReviewConcurrencyTest {
     private List<MediaReviewHandler> handlers(MediaResourceService resources) {
         var config = new MediaReviewHandlers();
         return List.of(config.avatarReview(changes), config.backgroundReview(changes),
-                config.momentReview(resources, moments), config.coverReview(resources));
+                config.momentReview(resources, moments), config.coverReview(covers));
     }
 
     /** 启动时拒绝重复、缺失以及不参加审核的场景。 */
@@ -62,6 +65,7 @@ class MediaReviewConcurrencyTest {
             context.registerBean(MediaResourceService.class, () -> mock(MediaResourceService.class));
             context.registerBean(MomentImageReviewService.class, () -> moments);
             context.registerBean(MediaChangeService.class, () -> changes);
+            context.registerBean(RoomCoverReviewService.class, () -> covers);
             context.registerBean(MediaReviewRecordMapper.class, () -> mock(MediaReviewRecordMapper.class));
             context.registerBean(com.voice.infrastructure.media.MediaStorageService.class,
                     () -> mock(com.voice.infrastructure.media.MediaStorageService.class));
@@ -83,18 +87,19 @@ class MediaReviewConcurrencyTest {
     void dispatchesOnlyMatchingBusinessUpdates() {
         var resources = mock(MediaResourceService.class);
         var index = MediaReviewHandler.index(handlers(resources));
-        var avatar = new MediaReviewDecision(12L, 2L, true, false);
-        var background = new MediaReviewDecision(13L, 3L, false, true);
-        index.get(ImageScene.ROOM_COVER).complete(new MediaReviewDecision(11L, 1L, true, true));
+        var avatar = new MediaReviewDecision(12L, 2L, true, "avatar", null);
+        var background = new MediaReviewDecision(13L, 3L, false, "background", 42L);
+        var cover = new MediaReviewDecision(11L, 1L, true, "cover", 42L);
+        index.get(ImageScene.ROOM_COVER).complete(cover);
         verifyNoInteractions(changes, moments);
         // 换图先校验审核单和申请的绑定，其他场景直接更新资源。
         index.get(ImageScene.AVATAR).complete(avatar);
         index.get(ImageScene.BACKGROUND).complete(background);
-        index.get(ImageScene.MOMENT).complete(new MediaReviewDecision(14L, 4L, false, true));
+        index.get(ImageScene.MOMENT).complete(new MediaReviewDecision(14L, 4L, false, "moment", 42L));
         verify(changes).complete(avatar);
         verify(changes).complete(background);
         verify(moments).onImageReviewed(4L, false);
-        verify(resources).complete(1L, true);
+        verify(covers).complete(cover);
         verify(resources).complete(4L, false);
         org.mockito.Mockito.verifyNoMoreInteractions(resources, changes, moments);
     }
@@ -123,8 +128,8 @@ class MediaReviewConcurrencyTest {
         assertEquals("PENDING", row.getHumanStatus());
         human.decide(List.of(7L), humanPassed, 42L, "复核");
         var order = org.mockito.Mockito.inOrder(changes);
-        order.verify(changes).complete(new MediaReviewDecision(7L, 8L, !humanPassed, false));
-        order.verify(changes).complete(new MediaReviewDecision(7L, 8L, humanPassed, true));
+        order.verify(changes).complete(new MediaReviewDecision(7L, 8L, !humanPassed, null, null));
+        order.verify(changes).complete(new MediaReviewDecision(7L, 8L, humanPassed, null, 42L));
         assertEquals(status.name(), row.getMachineStatus());
         assertEquals(humanPassed ? "PASS" : "REJECT", row.getHumanStatus());
         assertThrows(BizException.class, () -> human.decide(List.of(7L), !humanPassed, 43L, null));
@@ -143,7 +148,7 @@ class MediaReviewConcurrencyTest {
         verify(mapper).finish(row, "current");
         assertEquals("REJECT", row.getHumanStatus());
         assertEquals("PASS", row.getMachineStatus());
-        verify(changes).complete(new MediaReviewDecision(7L, 8L, false, true));
+        verify(changes).complete(new MediaReviewDecision(7L, 8L, false, null, 42L));
         org.mockito.Mockito.verifyNoMoreInteractions(changes);
     }
 
@@ -266,6 +271,7 @@ class MediaReviewConcurrencyTest {
         row.setId(7L);
         row.setResourceId(8L);
         row.setScene("ROOM_COVER");
+        row.setObjectKey("cover");
         row.setMachineStatus("PENDING");
         row.setHumanStatus("PASS");
         when(mapper.lock(7L)).thenReturn(row);
@@ -275,9 +281,9 @@ class MediaReviewConcurrencyTest {
         row.setHumanStatus("PENDING");
         row.setMachineStatus("PENDING");
         service.finish(7L, "expired", result);
-        verifyNoInteractions(resources);
+        verifyNoInteractions(resources, covers);
         row.setMachineStatus("PENDING");
         service.finish(7L, "current", result);
-        verify(resources).complete(8L, false);
+        verify(covers).complete(new MediaReviewDecision(7L, 8L, false, "cover", null));
     }
 }

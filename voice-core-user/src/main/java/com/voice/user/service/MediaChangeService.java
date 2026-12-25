@@ -22,7 +22,7 @@ public interface MediaChangeService {
     String submittedKey(String userId, ImageScene scene, String publishedKey);
 
     /**
-     * 提交一次换图。同一场景里尚未完成的旧申请改为取消。
+     * 提交一次换图。保留仍公开的旧图复核资格，取消已被替换的待审申请。
      *
      * @param userId   用户主键
      * @param scene       场景

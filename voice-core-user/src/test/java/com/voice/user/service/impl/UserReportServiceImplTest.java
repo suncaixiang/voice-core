@@ -110,6 +110,9 @@ class UserReportServiceImplTest {
         user.setRegisterIp("private");
         when(accounts.getByUserId(TARGET)).thenReturn(user);
         ReflectionTestUtils.setField(snapshots, "accounts", accounts);
+        var display = new ProfileImageDisplayServiceImpl();
+        ReflectionTestUtils.setField(display, "settings", mock(com.voice.config.service.UserSettingService.class));
+        ReflectionTestUtils.setField(snapshots, "profileImages", display);
         ReflectionTestUtils.setField(service, "snapshots", snapshots);
     }
 

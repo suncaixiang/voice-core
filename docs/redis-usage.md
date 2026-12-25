@@ -63,6 +63,8 @@
 
 同实例按完整版本键和类型合并未命中。等待者收到完成信号后重新定位版本，避免共享可变对象。事务中未命中时直接读库，不等待回填或写入共享缓存。注册、关注名额和管理员上限从数据库实时读取。
 
+敏感词增删改事务提交后，先使原缓存失效，再向 `{presence}:sensitive-words` 发布刷新信号。通知失败单独按 1、5、30 秒重试，不重复推进缓存版本。各 WebSocket 实例向本机所有登录连接发送 `sensitive_words_changed`。客户端用 `POST /app/sensitive-words/list` 获取完整词表，不传缓存版本。
+
 ## 5. 全站在线状态
 
 入口为 [PresenceStore](../voice-core-user/src/main/java/com/voice/user/manager/PresenceStore.java)、[PresenceRedis](../voice-core-user/src/main/java/com/voice/user/manager/PresenceRedis.java)、[PresenceScripts](../voice-core-user/src/main/java/com/voice/user/manager/PresenceScripts.java)、[UserPresenceServiceImpl](../voice-core-user/src/main/java/com/voice/user/service/impl/UserPresenceServiceImpl.java)。下表省略 `{presence}:`。
@@ -152,7 +154,7 @@
 | `user:guest-lock:<deviceId>` | [SessionManager](../voice-core-user/src/main/java/com/voice/user/manager/SessionManager.java) | 同设备游客创建互斥 |
 | `voice:register:quota:device:<摘要>`、`voice:register:quota:ip:<摘要>` | [RegistrationQuota](../voice-core-user/src/main/java/com/voice/user/service/impl/RegistrationQuota.java) | 完善资料时先锁注册设备，再锁注册 IP。取得两把锁后才开启用户库事务，按最新正式账号数量判断名额，事务完成后逆序解锁。前缀沿用 `voice.jobs.prefix` |
 | `voice:im:register:user:<userId>` | [ImRegistration](../voice-core-user/src/main/java/com/voice/user/im/service/impl/ImRegistration.java) | 同一用户的即时注册与补偿互斥，补偿在锁内核对账号类型 |
-| `voice:im:register:lock`、`voice:im:register:cursor` | [ImAccountServiceImpl](../voice-core-user/src/main/java/com/voice/user/im/service/impl/ImAccountServiceImpl.java) | 多实例互斥扫描未注册 IM 账户，每批 100 条 |
+| `voice:im:register:lock`、`voice:im:register:cursor` | [ImAccountServiceImpl](../voice-core-user/src/main/java/com/voice/user/im/service/impl/ImAccountServiceImpl.java) | 多实例互斥扫描待注册、注册失败及待删除的 IM 账户，每批最多 100 条 |
 | `voice:relation:recalc:lock`、`voice:relation:recalc:cursor` | [UserRelationRecalcScheduler](../voice-core-user/src/main/java/com/voice/user/manager/UserRelationRecalcScheduler.java) | 默认每 10 分钟校准关注关系计数，每批 100 条 |
 
 后两组使用 `voice.jobs.prefix`，默认 voice。处理数据库批次成功且仍持锁后，通过 CAS 推进游标；到末尾归零。游标丢失会导致从头扫描，注册与校准逻辑需允许重复执行。

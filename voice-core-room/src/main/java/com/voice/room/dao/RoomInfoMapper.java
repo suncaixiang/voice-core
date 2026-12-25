@@ -87,6 +87,10 @@ public interface RoomInfoMapper extends BaseMapper<RoomInfoDO> {
     @Select("SELECT COUNT(*) FROM room_info WHERE owner_user_id = #{ownerUserId} AND status = 'ACTIVE' FOR UPDATE")
     int countActiveByOwner(@Param("ownerUserId") String ownerUserId);
 
+    /** 个人主页 Track 回退到房主当前的有效房间，含运营代建的房间。 */
+    @Select("SELECT room_no FROM room_info WHERE owner_user_id = #{userId} AND status = 'ACTIVE' LIMIT 1")
+    String getActiveRoomNoByOwner(@Param("userId") String userId);
+
     /**
      * 按对外房间号读取。
      *
@@ -184,9 +188,20 @@ public interface RoomInfoMapper extends BaseMapper<RoomInfoDO> {
             + "WHERE room_no=#{roomNo} AND status='ACTIVE' AND modified=#{modified}")
     int updateInfo(RoomInfoDO row);
 
-    /** 封面审核只影响当前仍引用该资源的活跃房间。 */
-    @Select("SELECT room_no FROM room_info WHERE cover_key=#{key} AND status='ACTIVE'")
-    List<String> roomsUsingCover(String key);
+    /** 封面资源独占，按当前键直接锁房间。旧单不能用提交人反查房间。 */
+    @Select("SELECT room_no FROM room_info WHERE cover_key=#{key} AND status='ACTIVE' FOR UPDATE")
+    String lockByCover(@Param("key") String key);
+
+    /** 旧图被撤回时只锁当前仍在待审、且实际回退到这张图的房间。 */
+    @Select("""
+            SELECT room_no FROM room_info
+            WHERE status='ACTIVE' AND cover_key IN (
+                SELECT c.object_key FROM media_change_request c
+                JOIN media_resource m ON m.id=c.resource_id AND m.status='REVIEWING'
+                WHERE c.previous_key=#{key} AND c.scene='ROOM_COVER' AND c.status='REVIEWING'
+            ) FOR UPDATE
+            """)
+    String lockByPreviousCover(@Param("key") String key);
 
     /** 同步国家前锁定该房主的房间，保留变更前的值。 */
     @Select("SELECT * FROM room_info WHERE owner_user_id=#{userId} AND status='ACTIVE' ORDER BY id FOR UPDATE")

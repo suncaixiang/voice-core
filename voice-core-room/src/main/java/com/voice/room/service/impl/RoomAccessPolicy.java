@@ -131,16 +131,20 @@ class RoomAccessPolicy {
         }
     }
 
+    /** 与账号注销统一先锁账号、再锁房间。已有授权仍按原逻辑幂等返回。 */
+    UserAccountDO lockAdminTarget(String userId) {
+        return accounts.lockRelationAccount(userId);
+    }
+
     /**
      * 取消管理员不要求在线，只有新增时校验名额和账号。
      */
-    void checkTarget(String roomNo, String targetUserId, int count) {
+    void checkTarget(String roomNo, String targetUserId, int count, UserAccountDO user) {
         // 在房间行锁内直接读取数据库配置，避免缓存中的旧上限影响新增任命。
         blacklist.requireAllowed(roomNo, targetUserId);
         if (count >= settings.get().getAdminLimit()) {
             throw new BizException(ErrorCode.ROOM_ADMIN_LIMIT);
         }
-        UserAccountDO user = accounts.getByUserId(targetUserId);
         // 必须是在房的正常正式账号。
         if (user == null || !AccountType.REGULAR.matches(user.getAccountType())
                 || !AccountStatus.NORMAL.matches(user.getStatus()) || !snapshots.online(roomNo, targetUserId)) {

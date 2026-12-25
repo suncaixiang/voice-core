@@ -2,6 +2,7 @@ package com.voice.user.dao;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.voice.user.dataobject.MediaResourceDO;
+import com.voice.user.model.RoomCoverImage;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
@@ -27,7 +28,7 @@ public interface MediaResourceMapper extends BaseMapper<MediaResourceDO> {
 
     /** 仅在取消尚未人工定案的换图申请时释放资源，允许用户重新提交。 */
     @Update("UPDATE media_resource SET status = 'UPLOADED' WHERE id = #{id} "
-            + "AND scene IN ('AVATAR','BACKGROUND') AND status IN ('REVIEWING','PASSED','REJECTED')")
+            + "AND scene IN ('AVATAR','BACKGROUND') AND status = 'REVIEWING'")
     int releaseReview(@Param("id") long id);
 
     /** 审核写回使用当前读，避免同批事务中的旧快照影响状态判断。 */
@@ -48,6 +49,21 @@ public interface MediaResourceMapper extends BaseMapper<MediaResourceDO> {
             LIMIT 1
             """)
     MediaResourceDO findByKey(@Param("scene") String scene, @Param("objectKey") String objectKey);
+
+    /** 封面资源只允许绑定一次。历史封面没有申请行时仍按资源结论展示，旧图被撤回后立即失效。 */
+    @Select("""
+            <script>
+            SELECT r.id AS resource_id, r.object_key, r.status, c.user_id AS submitter, p.object_key AS previous_key
+            FROM media_resource r
+            LEFT JOIN media_change_request c ON c.resource_id=r.id AND c.scene='ROOM_COVER'
+                AND c.object_key=r.object_key AND c.status!='CANCELLED'
+            LEFT JOIN media_resource p ON p.object_key=c.previous_key AND p.scene='ROOM_COVER'
+                AND p.status='PASSED' AND r.status='REVIEWING'
+            WHERE r.scene='ROOM_COVER' AND r.object_key IN
+            <foreach collection="keys" item="key" open="(" separator="," close=")">#{key}</foreach>
+            </script>
+            """)
+    List<RoomCoverImage> listCovers(@Param("keys") List<String> keys);
 
     /**
      * 按场景和一批对象键查询资源。

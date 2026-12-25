@@ -4,21 +4,37 @@ import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
+import com.voice.infrastructure.media.ImageScene;
+import com.voice.user.enums.MediaChangeStatus;
 
 import java.time.LocalDateTime;
 
 /**
- * App 用户更换头像或背景图，对应 voice.media_change_request。
+ * 头像、个人背景和房间封面的变更申请，对应 voice.media_change_request。
  *
  * @author scx
  */
 @Data
 @TableName("media_change_request")
 public class MediaChangeRequestDO {
+    /** 仅组装已领取资源的审核绑定，个人和房间分别确定本次提交人及原公开图。 */
+    public static MediaChangeRequestDO pending(String userId, ImageScene scene, MediaResourceDO resource,
+                                               String previousKey, long reviewId) {
+        var row = new MediaChangeRequestDO();
+        row.setUserId(userId);
+        row.setScene(scene.name());
+        row.setResourceId(resource.getId());
+        row.setReviewId(reviewId);
+        row.setObjectKey(resource.getObjectKey());
+        row.setPreviousKey(previousKey);
+        row.setStatus(MediaChangeStatus.REVIEWING.name());
+        return row;
+    }
+
     /** 主键。 */
     @TableId(type = IdType.AUTO)
     private Long id;
-    /** App 用户 8 位号。 */
+    /** 实际提交人，运营代建房间时为空。 */
     private String userId;
     /** 场景名。 */
     private String scene;

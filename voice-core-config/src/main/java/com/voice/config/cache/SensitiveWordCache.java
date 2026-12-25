@@ -25,6 +25,9 @@ public class SensitiveWordCache {
     /** 旧的按行拼接值无法解码时自动回源。 */
     @Resource
     private RedisObjectCache cache;
+    /** 缓存失效后通知全站客户端更新。 */
+    @Resource
+    private SensitiveWordPublisher publisher;
     /** 回源读取尚未清洗的原始词库。 */
     @Resource
     private SensitiveWordMapper words;
@@ -42,7 +45,8 @@ public class SensitiveWordCache {
      * 词库已经改过，丢掉缓存。下一次匹配再读库。
      */
     public void clear() {
-        cache.clear(KEY);
+        // 首次或重试切换成功后才允许客户端重新拉取，避免读到旧词库。
+        cache.clear(KEY, publisher::changed);
     }
 
     /**

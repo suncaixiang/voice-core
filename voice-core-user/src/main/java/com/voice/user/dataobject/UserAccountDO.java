@@ -26,7 +26,7 @@ public class UserAccountDO {
     private String accountType;
     /** 账号状态，见 {@link com.voice.user.enums.AccountStatus}。 */
     private String status;
-    /** 登录方式，见 {@link com.voice.user.enums.LoginMethod}。 */
+    /** 首次注册方式，当前绑定以 user_identity 为准，见 {@link com.voice.user.enums.LoginMethod}。 */
     private String loginMethod;
     /** 昵称。游客由系统生成。 */
     private String nickname;

@@ -1,9 +1,10 @@
 package com.voice.user.service;
 
 import com.voice.user.model.LoginAccount;
+import com.voice.user.enums.LoginMethod;
 import com.voice.user.enums.ProfileOutcome;
 import com.voice.user.dataobject.UserAccountDO;
-import com.voice.user.dataobject.UserIdentityDO;
+import com.voice.user.model.LoginIdentity;
 import com.voice.user.model.command.CompleteProfileCommand;
 import com.voice.user.model.command.RegularAccountCommand;
 
@@ -51,7 +52,7 @@ public interface AccountService {
      * @param subject 平台侧用户号
      * @return 绑定记录，没有时为空
      */
-    UserIdentityDO getIdentity(String provider, String subject);
+    LoginIdentity getIdentity(LoginMethod provider, String subject);
 
     /**
      * 这次登录拿到平台邮箱时写入绑定。空邮箱不覆盖已有值。
@@ -71,12 +72,12 @@ public interface AccountService {
     UserAccountDO saveGuest(String deviceId, String ip);
 
     /**
-     * 用第三方身份新建普通用户。创建时类型就是普通用户，资料未完成，并计入设备、IP 名额。
+     * 用第三方身份新建普通用户。资料未完成时仅预检设备和 IP 名额。
      *
      * @param command 登录方式、平台用户号、昵称、设备号和 IP
-     * @return 新建的普通用户
+     * @return 首次登录必须复核的绑定编号和用户号
      */
-    UserAccountDO saveRegular(RegularAccountCommand command);
+    LoginIdentity saveRegular(RegularAccountCommand command);
 
     /**
      * 账号还没有已公开头像时，写入三方登录转存的对象键。已有头像不覆盖。
@@ -100,13 +101,6 @@ public interface AccountService {
 
     /** 注销账号并删除第三方绑定，同一平台号可以再注册。 */
     void cancel(String userId);
-
-    /**
-     * 删除一条已经失效的绑定，避免挡住同一平台号重新注册。
-     *
-     * @param identityId 绑定主键
-     */
-    void removeIdentity(long identityId);
 
     /** 本次认证通过后需要的身份及个人资料。 */
     LoginAccount loginAccount(String userId);

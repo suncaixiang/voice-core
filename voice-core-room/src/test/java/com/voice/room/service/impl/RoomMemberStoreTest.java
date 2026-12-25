@@ -80,12 +80,14 @@ class RoomMemberStoreTest {
             store.sessionStore.join("0123456", user, "sid", "123", null);
             assertFalse(store.snapshots.online("0123456", user.userId()));
             assertNull(store.sessionStore.currentRoomNo(user.userId(), "login"));
+            assertNull(store.snapshots.currentRoomNo(user.userId()));
             // 只申请未确认时不能计入发现页，且首次查询空房不需要已有权限缓存。
             assertEquals(List.of(new RoomOnlinePreview("0123456", 0, List.of()),
                     new RoomOnlinePreview("0765432", 0, List.of())), store.snapshots.previews(List.of("0123456", "0765432")));
             store.sessionStore.confirm("0123456", user, "sid");
             assertTrue(store.snapshots.online("0123456", user.userId()));
             assertEquals("0123456", store.sessionStore.currentRoomNo(user.userId(), "login"));
+            assertEquals("0123456", store.snapshots.currentRoomNo(user.userId()));
             assertEquals(RoomRole.ADMIN, store.sessionStore.verify("0123456", user).roomRole());
             assertEquals("87654321", store.roster.members("0123456", 0, 20).list().getFirst().userId());
             assertEquals(List.of("87654321"), store.snapshots.previews(List.of("0123456")).getFirst().userIds());
@@ -93,6 +95,7 @@ class RoomMemberStoreTest {
             assertEquals(0, store.snapshots.previews(List.of("0123456")).getFirst().onlineCount());
             assertFalse(store.snapshots.online("0123456", user.userId()));
             assertNull(store.sessionStore.currentRoomNo(user.userId(), "login"));
+            assertNull(store.snapshots.currentRoomNo(user.userId()));
             assertEquals(List.of(), store.roster.members("0123456", 0, 20).list());
             assertFalse(store.roster.admins("0123456").list().getFirst().online());
         } finally {
@@ -403,6 +406,45 @@ class RoomMemberStoreTest {
         }
     }
 
+    /** Track 查询期间切房需复核新房间，过期、关闭的会话不返回也不续期。 */
+    @Test
+    @EnabledIfSystemProperty(named = "voice.test.redis.port", matches = "[0-9]+")
+    void trackRechecksRoomSwitchAndIgnoresExpiredOrClosedSession() {
+        var redis = localRedis();
+        try {
+            var store = store(redis);
+            String room = "0318732";
+            String next = "0318733";
+            String user = "90589934";
+            for (String id : List.of(room, next)) {
+                store.roleCache.cacheOwner(id, "10000000");
+                store.accessCache.cacheAccess(id, "OPEN");
+                store.roleCache.cacheAdmins(id, List.of());
+            }
+            enter(store, room, user);
+            // 首次读到旧房间号后切换到新房间，两个房间均走真实的进房确认。
+            var snapshots = Mockito.spy(store.snapshots);
+            Mockito.doAnswer(invocation -> {
+                enter(store, next, user);
+                return invocation.callRealMethod();
+            }).when(snapshots).online(room, user);
+            assertEquals(next, snapshots.currentRoomNo(user));
+
+            var beats = redis.<String>getScoredSortedSet(RoomRedisKeys.HEARTBEAT);
+            beats.add(1, user);
+            assertNull(store.snapshots.currentRoomNo(user));
+            assertEquals(1D, beats.getScore(user));
+            beats.add(store.snapshots.now() + 90000, user);
+            store.cleanupStore.beginClose(next);
+            assertNull(store.snapshots.currentRoomNo(user));
+            assertEquals(ErrorCode.NOT_FOUND,
+                    assertThrows(BizException.class, () -> store.snapshots.online(next, user)).errorCode());
+            store.cleanupStore.close(next);
+        } finally {
+            redis.shutdown();
+        }
+    }
+
     /** 通过正式申请与确认脚本建立即时在线会话。 */
     private static void enter(Fixture store, String roomNo, String userId) {
         String sid = roomNo + userId;
@@ -637,6 +679,10 @@ class RoomMemberStoreTest {
         assertThrows(IllegalStateException.class, () -> storeReturning("{").sessionStore.confirm("0123456", user, "sid"));
         var offline = Mockito.mock(RedissonClient.class);
         Mockito.when(offline.createBatch()).thenThrow(new org.redisson.client.RedisException("down"));
+        Mockito.when(offline.getMap(RoomRedisKeys.user("87654321")))
+                .thenThrow(new org.redisson.client.RedisException("down"));
+        assertEquals(ErrorCode.ROOM_UNAVAILABLE, assertThrows(BizException.class,
+                () -> store(offline).snapshots.currentRoomNo("87654321")).errorCode());
         assertEquals(ErrorCode.ROOM_UNAVAILABLE, assertThrows(BizException.class,
                 () -> store(offline).snapshots.previews(List.of("0123456"))).errorCode());
         var broken = storeReturning("{\"roomRole\":\"private-value\"}");

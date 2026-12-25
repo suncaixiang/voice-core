@@ -201,6 +201,8 @@ class ConfigCacheTtlTest {
         when(mapper.listWords()).thenReturn(List.of("词", "测试", "词", " "));
         when(bucket.get()).thenReturn(null, null, List.of());
         SensitiveWordCache words = bind(new SensitiveWordCache(), "words", mapper);
+        var publisher = mock(SensitiveWordPublisher.class);
+        ReflectionTestUtils.setField(words, "publisher", publisher);
         assertEquals(List.of("测试", "词"), words.words());
         assertEquals(List.of(), words.words());
         verify(mapper).listWords();
@@ -209,6 +211,7 @@ class ConfigCacheTtlTest {
         verify(redis, times(2)).getBucket(eq(SensitiveWordCache.KEY), codecs.capture());
         assertSame(codecs.getAllValues().getFirst(), codecs.getAllValues().getLast());
         words.clear();
+        verify(publisher).changed();
         verify(bucket).set(List.of("测试", "词"), TEN_MINUTES);
         verify(keys).delete(SensitiveWordCache.KEY);
     }

@@ -3,7 +3,13 @@ package com.voice.room.service.impl;
 import com.voice.room.enums.RoomInfoField;
 import com.voice.room.enums.RoomOperationType;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.voice.user.model.CoverReviewed;
+import com.voice.user.model.MediaReviewDecision;
+import com.voice.user.dao.MediaChangeRequestMapper;
+import com.voice.user.model.RoomCoverImage;
+import com.voice.user.enums.MediaResourceStatus;
+import com.voice.user.dataobject.MediaChangeRequestDO;
+import com.voice.user.service.MediaResourceService;
+import com.voice.infrastructure.media.ImageScene;
 import com.voice.room.dataobject.RoomOperationLogDO;
 import com.voice.room.dao.RoomOperationLogMapper;
 import com.voice.room.model.command.RoomInfoCommand;
@@ -120,11 +126,13 @@ class RoomManagementTest {
         verifyNoInteractions(rooms, history, publisher);
         room.setIntroduction("old");
         room.setAnnouncement("old");
+        command.setCoverKey(null);
         service.update(owner, command);
         var saved = ArgumentCaptor.forClass(RoomInfoDO.class);
         verify(rooms).updateInfo(saved.capture());
         org.junit.jupiter.api.Assertions.assertEquals(modified, saved.getValue().getModified());
         verify(publisher).changed(owner.roomNo(), RoomInfoField.INTRODUCTION, RoomInfoField.ANNOUNCEMENT);
+        org.junit.jupiter.api.Assertions.assertEquals("original", saved.getValue().getCoverKey());
         assertNull(saved.getValue().getIntroduction());
         assertNull(saved.getValue().getAnnouncement());
         command.setAnnouncement("😀".repeat(301));
@@ -149,22 +157,39 @@ class RoomManagementTest {
         setField(service, "publisher", publisher);
         setField(service, "history", log);
         setField(service, "resources", resources);
-        setField(service, "reviews", reviews);
+        var changes = mock(MediaChangeRequestMapper.class);
+        setField(service, "covers", new RoomCoverWriter(changes, resources, reviews));
         setField(service, "sensitiveWords", words);
         setField(service, "userTransactionManager", mock(org.springframework.transaction.PlatformTransactionManager.class));
         when(words.masker()).thenReturn(java.util.function.UnaryOperator.identity());
         room.setRoomName("Night");
         room.setCoverKey("original");
+        var pending = new RoomCoverImage();
+        pending.setStatus(MediaResourceStatus.REVIEWING);
+        pending.setResourceId(51L);
+        pending.setPreviousKey("published");
+        pending.setSubmitter("87654321");
+        when(resources.listCovers(java.util.List.of("original"))).thenReturn(java.util.List.of(pending));
         var command = new RoomInfoCommand();
         command.setRoomName("Night");
         command.setCoverKey("room-cover/20261220/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png");
         var cover = new com.voice.user.dataobject.MediaResourceDO();
         cover.setStatus("UPLOADED");
+        cover.setObjectKey(command.getCoverKey());
+        cover.setId(52L);
         when(resources.find(com.voice.infrastructure.media.ImageScene.ROOM_COVER, command.getCoverKey())).thenReturn(cover);
         when(rooms.updateInfo(org.mockito.ArgumentMatchers.any())).thenReturn(1);
         service.update(owner, command);
         verify(reviews).open(cover);
-        verify(publisher).changed(owner.roomNo(), RoomInfoField.COVER_URL);
+        verifyNoInteractions(publisher);
+        var saved = ArgumentCaptor.forClass(RoomInfoDO.class);
+        verify(rooms).updateInfo(saved.capture());
+        org.junit.jupiter.api.Assertions.assertEquals(command.getCoverKey(), saved.getValue().getCoverKey());
+        verify(changes).cancelCover(51L);
+        var application = ArgumentCaptor.forClass(MediaChangeRequestDO.class);
+        verify(changes).insert(application.capture());
+        org.junit.jupiter.api.Assertions.assertEquals(owner.userId(), application.getValue().getUserId());
+        org.junit.jupiter.api.Assertions.assertEquals("published", application.getValue().getPreviousKey());
         var entry = ArgumentCaptor.forClass(RoomOperationLogDO.class);
         verify(mapper).insert(entry.capture());
         org.junit.jupiter.api.Assertions.assertEquals(json.createObjectNode().put("coverKey", "original"),
@@ -212,7 +237,6 @@ class RoomManagementTest {
         room.setCoverKey("original");
         room.setRoomName("Night");
         var command = new RoomInfoCommand();
-        command.setCoverKey("original");
         command.setRoomName("Morning");
         when(words.masker()).thenReturn(java.util.function.UnaryOperator.identity());
         setField(service, "userTransactionManager", mock(org.springframework.transaction.PlatformTransactionManager.class));
@@ -222,13 +246,47 @@ class RoomManagementTest {
         verifyNoInteractions(history, publisher);
     }
 
+    /** 新图拒绝或旧图被人工撤回都需要通知公开地址失效。 */
+    @Test
+    void rejectionBroadcastsPublicChange() {
+        var service = new RoomCoverReviewServiceImpl();
+        var publisher = mock(RoomEventPublisher.class);
+        var changes = mock(MediaChangeRequestMapper.class);
+        var resources = mock(MediaResourceService.class);
+        setField(service, "rooms", rooms);
+        setField(service, "changes", changes);
+        setField(service, "resources", resources);
+        setField(service, "history", history);
+        setField(service, "publisher", publisher);
+        when(rooms.lockByPreviousCover("old")).thenReturn(owner.roomNo());
+        when(resources.complete(1L, false)).thenReturn(MediaResourceStatus.PASSED);
+        service.complete(new MediaReviewDecision(11L, 1L, false, "old", 9L));
+        verify(publisher).changed(owner.roomNo(), RoomInfoField.COVER_URL);
+        // 另一间房的新封面被直接拒绝，原先对外展示的旧图不再使用。
+        var change = new MediaChangeRequestDO();
+        change.setPreviousKey("published");
+        change.setStatus("REVIEWING");
+        when(changes.lockCover(12L, 2L)).thenReturn(change);
+        when(rooms.lockByCover("new")).thenReturn("7654321");
+        var previous = new com.voice.user.dataobject.MediaResourceDO();
+        previous.setStatus("PASSED");
+        when(resources.find(ImageScene.ROOM_COVER, "published")).thenReturn(previous);
+        when(resources.complete(2L, false)).thenReturn(MediaResourceStatus.REVIEWING);
+        service.complete(new MediaReviewDecision(12L, 2L, false, "new", null));
+        verify(publisher).changed("7654321", RoomInfoField.COVER_URL);
+    }
+
     /** 密码日志不含口令，人工审核仅刷新仍在使用的封面。 */
     @Test
     void logsOnlyCurrentCoverAndNeverStoresPassword() {
         var log = new RoomOperationLogService();
         var mapper = mock(RoomOperationLogMapper.class);
         var publisher = mock(RoomEventPublisher.class);
-        var listener = new RoomCoverReviewListener();
+        var listener = new RoomCoverReviewServiceImpl();
+        var changes = mock(MediaChangeRequestMapper.class);
+        var resources = mock(MediaResourceService.class);
+        setField(listener, "resources", resources);
+        setField(listener, "changes", changes);
         setField(listener, "rooms", rooms);
         setField(listener, "history", log);
         setField(log, "logs", mapper);
@@ -236,14 +294,15 @@ class RoomManagementTest {
         setField(log, "json", new ObjectMapper());
         room.setPasswordHash("private");
         log.record(room, owner.userId(), RoomOperationType.CHANGE_PASSWORD, null, null);
-        room.setCoverKey("new");
-        room.setStatus("ACTIVE");
-        when(rooms.lock(owner.roomNo())).thenReturn(room);
-        when(rooms.roomsUsingCover("old")).thenReturn(java.util.List.of(owner.roomNo()));
-        listener.reviewed(new CoverReviewed("old", "REVIEWING", "PASSED", null));
-        verifyNoInteractions(publisher);
-        when(rooms.roomsUsingCover("new")).thenReturn(java.util.List.of(owner.roomNo()));
-        listener.reviewed(new CoverReviewed("new", "PASSED", "REJECTED", 9L));
+        var cancelled = new MediaChangeRequestDO();
+        cancelled.setStatus("CANCELLED");
+        when(changes.lockCover(11L, 1L)).thenReturn(cancelled);
+        listener.complete(new MediaReviewDecision(11L, 1L, true, "old", null));
+        assertThrows(BizException.class, () -> listener.complete(new MediaReviewDecision(11L, 1L, true, "old", 9L)));
+        verifyNoInteractions(publisher, resources);
+        when(rooms.lockByCover("new")).thenReturn(owner.roomNo());
+        when(resources.complete(2L, false)).thenReturn(MediaResourceStatus.PASSED);
+        listener.complete(new MediaReviewDecision(12L, 2L, false, "new", 9L));
         verify(publisher).changed(owner.roomNo(), RoomInfoField.COVER_URL);
         var records = ArgumentCaptor.forClass(RoomOperationLogDO.class);
         verify(mapper, org.mockito.Mockito.times(2)).insert(records.capture());

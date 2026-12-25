@@ -1,5 +1,7 @@
 package com.voice.user.util;
 
+import com.voice.infrastructure.media.ImageScene;
+
 /**
  * 资料里的图片键。空串表示清掉，不传表示保留。
  *
@@ -7,6 +9,11 @@ package com.voice.user.util;
  */
 public final class ProfileImages {
     private ProfileImages() {
+    }
+
+    /** 旧账号列可能保存过运营默认图，展示时按最新配置选取，默认图不作为用户编辑键。 */
+    public static String publicKey(String key) {
+        return key == null || key.isBlank() || key.startsWith(ImageScene.ADMIN.directory() + "/") ? null : key;
     }
 
     /**

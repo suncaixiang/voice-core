@@ -4,6 +4,7 @@ import com.voice.infrastructure.media.ImageScene;
 import com.voice.user.service.MediaChangeService;
 import com.voice.user.service.MediaResourceService;
 import com.voice.user.service.MomentImageReviewService;
+import com.voice.user.service.RoomCoverReviewService;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -14,11 +15,10 @@ import org.springframework.context.annotation.Configuration;
  */
 @Configuration(proxyBeanMethods = false)
 public class MediaReviewHandlers {
-    /** 仅资源状态对房间封面可见，不写入换图申请。 */
+    /** 房间先按封面定位并锁定业务行，再核对本次申请和资源。 */
     @Bean
-    MediaReviewHandler coverReview(MediaResourceService resources) {
-        return new MediaReviewHandler(ImageScene.ROOM_COVER, result ->
-                resources.complete(result.resourceId(), result.passed()));
+    MediaReviewHandler coverReview(RoomCoverReviewService covers) {
+        return new MediaReviewHandler(ImageScene.ROOM_COVER, covers::complete);
     }
 
     /** 头像结论同时更新换图申请。 */

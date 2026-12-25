@@ -2,7 +2,6 @@ package com.voice.user.service.impl;
 
 import com.voice.common.error.BizException;
 import com.voice.common.error.ErrorCode;
-import com.voice.config.service.UserSettingService;
 import com.voice.user.dao.UserAccountMapper;
 import com.voice.user.dataobject.UserAccountDO;
 import com.voice.user.model.command.CompleteProfileCommand;
@@ -27,9 +26,6 @@ class ProfileImageWriter {
     /** 当前账号公开图片。 */
     @Resource
     private UserAccountMapper accounts;
-    /** 运营配置的默认图。 */
-    @Resource
-    private UserSettingService userSettings;
     /** 上传资源。 */
     @Resource
     private MediaResourceService mediaResources;
@@ -41,7 +37,7 @@ class ProfileImageWriter {
     private MediaReviewService mediaReviews;
 
     /**
-     * 本人和其他用户共用公开键。换图、清图与审核写回按同一账号串行执行。
+     * 提交中的新图仅本人可见，保留其他用户仍可见的公开键。换图、清图与审核写回按同一账号串行执行。
      */
     void applyImages(UserAccountDO account, CompleteProfileCommand command) {
         // 使用本次事务锁定的图片键，避免重复读取账号行。
@@ -61,23 +57,22 @@ class ProfileImageWriter {
         if (requested == null || (!requested.isBlank() && requested.strip().equals(published))) {
             return;
         }
+        if (requested.isBlank()) {
+            // 机审拒绝后公开键可能已为空，仍要终止该次申请，防止人工改判恢复已清除的图。
+            clearPublished(account, scene);
+            mediaChanges.cancelOpen(account.getUserId(), scene);
+            return;
+        }
         String submitted = mediaChanges.submittedKey(account.getUserId(), scene, published);
         String next = ProfileImages.resolve(submitted, requested);
         // 键没变就不动审核单，避免同一张图被重复提交。
         if (!ProfileImages.changed(submitted, next)) {
             return;
         }
-        // 空串是清图：公开键抹掉，进行中的审核也取消，防止审核回调恢复原图。
-        if (next == null) {
-            writePublished(account, scene, null);
-            mediaChanges.cancelOpen(account.getUserId(), scene);
-            return;
-        }
         MediaResourceDO resource = requireImage(scene, next, message);
-        // 同一事务内绑定审核单并切换默认图，机审仅在提交成功后执行。
+        // 只登记本人可见的新图，其他用户在审核期间继续读取原公开键。
         long reviewId = mediaReviews.open(resource);
         mediaChanges.submit(account.getUserId(), scene, resource, published, reviewId);
-        writePublished(account, scene, userSettings.defaultImage(scene, account.getGender()));
         reviewIds.add(reviewId);
     }
 
@@ -95,13 +90,13 @@ class ProfileImageWriter {
         return resource;
     }
 
-    /** 单独写公开键，清图或无默认图时也要写入空值。 */
-    private void writePublished(UserAccountDO account, ImageScene scene, String objectKey) {
+    /** 主动清图只影响本次提交的图片列。 */
+    private void clearPublished(UserAccountDO account, ImageScene scene) {
         // 只写当前场景的列，避免触碰另一个场景的审核结果。
         if (scene == ImageScene.AVATAR) {
-            accounts.updateAvatarKey(account.getId(), objectKey);
+            accounts.updateAvatarKey(account.getId(), null);
             return;
         }
-        accounts.updateBackgroundKey(account.getId(), objectKey);
+        accounts.updateBackgroundKey(account.getId(), null);
     }
 }

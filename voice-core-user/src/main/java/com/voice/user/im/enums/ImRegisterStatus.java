@@ -13,7 +13,9 @@ public enum ImRegisterStatus {
     /** 最近一次注册失败，定时任务会再试。 */
     FAILED,
     /** 游客不注册声网 IM，补偿任务已终止。 */
-    SKIPPED_GUEST;
+    SKIPPED_GUEST,
+    /** 业务账号已注销，只允许重试删除远端账号。 */
+    DELETE_PENDING;
 
     /**
      * 是否已经和这个名字对上。

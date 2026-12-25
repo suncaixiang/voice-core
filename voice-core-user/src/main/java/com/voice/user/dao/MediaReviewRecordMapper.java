@@ -20,10 +20,6 @@ import org.apache.ibatis.annotations.Select;
  */
 @Mapper
 public interface MediaReviewRecordMapper extends BaseMapper<MediaReviewRecordDO> {
-    /** 资源回写与人工结论同一事务，机器初审时审核人为空。 */
-    @Select("SELECT human_reviewer_id FROM media_review_record WHERE resource_id=#{resourceId} ORDER BY id DESC LIMIT 1")
-    Long reviewer(long resourceId);
-
     /** 人工列表与实际决策接受同一组机审状态，避免列表可见却无法提交。 */
     String MACHINE_STATES = "('PENDING','PASS','REJECT','UNAVAILABLE')";
 
@@ -83,21 +79,22 @@ public interface MediaReviewRecordMapper extends BaseMapper<MediaReviewRecordDO>
 
     /**
      * 人工待审列表包含机审拒绝的图片。换图申请按审核单关联，取消后重提不串单。
-     * 头像和背景图走换图申请；动态图按 resource_id 绑到帖上；房间封面按场景列出，不进换图表。
+     * 头像和背景图走换图申请；动态图按 resource_id 绑到帖上；房间封面排除已取消的申请，兼容无申请的历史封面。
      *
      * @param page 页码和每页条数
      * @return 当前页，含总条数
      */
-    @Select("SELECT t.id, t.scene, t.object_key, t.created, t.user_id, t.moment_id FROM ("
-            + "SELECT r.id, r.scene, r.object_key, r.created, a.user_id, CAST(NULL AS SIGNED) AS moment_id "
+    @Select("SELECT t.id, t.scene, t.object_key, t.created, t.user_id, t.moment_id, "
+            + "t.machine_status, t.human_status, CASE res.status WHEN 'REVIEWING' THEN 'PENDING' ELSE res.status END AS effective_status FROM ("
+            + "SELECT r.id, r.scene, r.resource_id, r.machine_status, r.human_status, r.object_key, r.created, a.user_id, CAST(NULL AS SIGNED) AS moment_id "
             + "FROM media_review_record r "
             + "JOIN media_change_request c ON c.review_id = r.id AND c.resource_id = r.resource_id "
             + "AND c.status = '" + MediaChangeStatus.REVIEWING_CODE + "' "
             + "JOIN user_account a ON a.user_id = c.user_id "
-            + "WHERE r.human_status = '" + HumanReviewStatus.PENDING_CODE + "' "
+            + "WHERE r.scene IN ('AVATAR','BACKGROUND') AND r.human_status = '" + HumanReviewStatus.PENDING_CODE + "' "
             + "AND r.machine_status IN " + MACHINE_STATES + " "
             + "UNION ALL "
-            + "SELECT r.id, r.scene, r.object_key, r.created, a.user_id, m.id AS moment_id "
+            + "SELECT r.id, r.scene, r.resource_id, r.machine_status, r.human_status, r.object_key, r.created, a.user_id, m.id AS moment_id "
             + "FROM media_review_record r "
             + "JOIN user_moment_image i ON i.resource_id = r.resource_id "
             + "JOIN user_moment m ON m.id = i.moment_id "
@@ -105,11 +102,12 @@ public interface MediaReviewRecordMapper extends BaseMapper<MediaReviewRecordDO>
             + "WHERE r.human_status = '" + HumanReviewStatus.PENDING_CODE + "' "
             + "AND r.machine_status IN " + MACHINE_STATES + " "
             + "UNION ALL "
-            + "SELECT r.id, r.scene, r.object_key, r.created, CAST(NULL AS CHAR(8)) AS user_id, CAST(NULL AS SIGNED) AS moment_id "
+            + "SELECT r.id, r.scene, r.resource_id, r.machine_status, r.human_status, r.object_key, r.created, CAST(NULL AS CHAR(8)) AS user_id, CAST(NULL AS SIGNED) AS moment_id "
             + "FROM media_review_record r "
-            + "WHERE r.scene = 'ROOM_COVER' "
+            + "LEFT JOIN media_change_request c ON c.review_id=r.id AND c.resource_id=r.resource_id "
+            + "WHERE r.scene = 'ROOM_COVER' AND (c.id IS NULL OR c.status='REVIEWING') "
             + "AND r.human_status = '" + HumanReviewStatus.PENDING_CODE + "' "
             + "AND r.machine_status IN " + MACHINE_STATES + " "
-            + ") t ORDER BY t.id DESC")
+            + ") t JOIN media_resource res ON res.id=t.resource_id ORDER BY t.id DESC")
     Page<MediaReviewItem> listPending(Page<MediaReviewItem> page);
 }

@@ -6,7 +6,6 @@ import com.voice.room.model.RoomAdminQuery;
 import com.voice.room.model.RoomListQuery;
 import com.voice.room.model.RoomView;
 import com.voice.room.model.command.CreateRoomCommand;
-import com.voice.room.model.command.RoomSessionCommand;
 
 
 /**
@@ -26,6 +25,9 @@ public interface RoomService {
     /** 运营代建允许不传封面，操作人来自后台认证上下文。 */
     RoomView createByAdmin(CreateRoomCommand command, long adminId);
 
+    /** 个人主页 Track 优先返回对方所在房间，其次是名下有效房间，都没有时返回空。 */
+    String track(String userId);
+
     /** 按七位房间号查询未解散房间的公开资料。 */
     RoomView detail(String roomNo, String viewerId);
 
@@ -41,19 +43,12 @@ public interface RoomService {
     PageResult<RoomView> online(RoomListQuery query);
 
     /**
-     * 后台房间分页。含已解散。封面键按库存原样返回。
+     * 后台房间分页包含已解散房间，封面按公开规则展示。
      *
      * @param query 房主、状态和分页
      * @return 当前页
      */
     OffsetPage<RoomView> page(RoomAdminQuery query);
-
-    /**
-     * 房主仅能解散已确认进入的当前房间。
-     *
-     * @param operator 房主的当前房间会话
-     */
-    void dissolve(RoomSessionCommand operator);
 
     /**
      * 后台解散一间仍有效的房间。

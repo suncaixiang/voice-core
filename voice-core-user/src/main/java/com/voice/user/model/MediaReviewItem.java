@@ -24,6 +24,12 @@ public class MediaReviewItem extends AbstractObject {
     private Long momentId;
     /** 待公开的对象键。 */
     private String objectKey;
+    /** 当前机器审核结论。 */
+    private String machineStatus;
+    /** 人工复核进度。 */
+    private String humanStatus;
+    /** 当前生效的展示状态。 */
+    private String effectiveStatus;
     /** 审核记录创建时间。 */
     private LocalDateTime created;
 }

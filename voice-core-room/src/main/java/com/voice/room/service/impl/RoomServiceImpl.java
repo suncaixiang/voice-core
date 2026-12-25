@@ -3,7 +3,9 @@ package com.voice.room.service.impl;
 import com.voice.room.enums.RoomInfoField;
 import com.voice.room.enums.RoomOperationType;
 import com.voice.room.service.RoomBackgroundService;
-import com.voice.room.service.RoomSessionService;
+import com.voice.room.dao.RoomDissolveRequestMapper;
+import com.voice.room.enums.RoomDissolveReviewStatus;
+import org.springframework.transaction.annotation.Transactional;
 import com.voice.room.service.RoomLifecycleService;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.voice.common.api.CursorPages;
@@ -25,24 +27,21 @@ import com.voice.room.model.RoomAdminQuery;
 import com.voice.room.model.RoomListQuery;
 import com.voice.room.model.RoomView;
 import com.voice.room.model.command.CreateRoomCommand;
-import com.voice.room.model.command.RoomSessionCommand;
-import com.voice.room.enums.RoomRole;
 import com.voice.room.service.RoomService;
 import com.voice.room.util.OrdinaryRoomNos;
 import com.voice.room.util.RoomFilters;
 import com.voice.room.util.RoomViews;
 import com.voice.user.dao.UserAccountMapper;
+import com.voice.user.enums.AccountStatus;
 import com.voice.user.dataobject.MediaResourceDO;
 import com.voice.user.dataobject.UserAccountDO;
 import com.voice.user.service.MediaResourceService;
-import com.voice.user.service.MediaReviewService;
 import jakarta.annotation.Resource;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
-import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -58,18 +57,18 @@ public class RoomServiceImpl implements RoomService {
     /** 与本次写入同事务保存变更记录 */
     @jakarta.annotation.Resource
     private RoomOperationLogService history;
-    /** 核对详情查看人的封面编辑权限 */
-    @jakarta.annotation.Resource
-    private com.voice.room.dao.RoomAdminMapper admins;
     /** 分配房间号的重试次数。 */
     private static final int ROOM_NO_ATTEMPTS = 20;
 
-    /** 解散前校验当前房主的会话。 */
+    /** 房主查看申请状态，后台直接解散时同步结束申请。 */
     @Resource
-    private RoomSessionService sessions;
+    private RoomDissolveRequestMapper dissolveRequests;
     /** 解散后负责清理和补偿。 */
     @Resource
     private RoomLifecycleService lifecycle;
+    /** 个人主页查询目标用户已确认的在房状态。 */
+    @Resource
+    private RoomSnapshots snapshots;
     /** 客户端列表共用的封面和在线成员展示。 */
     @Resource
     private RoomCardSupport cards;
@@ -82,7 +81,7 @@ public class RoomServiceImpl implements RoomService {
     /** 背景图库。 */
     @Resource
     private RoomBackgroundService backgrounds;
-    /** 房主账号。 */
+    /** 建房与个人主页查询使用的账号资料。 */
     @Resource
     private UserAccountMapper accounts;
     /** 封面和运营图。 */
@@ -93,7 +92,7 @@ public class RoomServiceImpl implements RoomService {
     private RoomSettingService settings;
     /** 封面审核。 */
     @Resource
-    private MediaReviewService reviews;
+    private RoomCoverWriter covers;
     /** 房间名和简介里的屏蔽词。 */
     @Resource
     private SensitiveWordService sensitiveWords;
@@ -108,7 +107,7 @@ public class RoomServiceImpl implements RoomService {
         var info = new RoomInfoSupport(resources, sensitiveWords);
         var cover = info.requireUploadedCover(command.getCoverKey());
         var defaults = settings.cached();
-        var row = saveRoom(owner, command, cover, info, defaults);
+        var row = saveRoom(owner, command, cover, info, defaults, owner.getUserId());
         history.record(row, owner.getUserId(), RoomOperationType.CREATE, null, creationData(row));
         return RoomViews.of(row, defaults.getDefaultRoomCoverKey());
     }
@@ -123,7 +122,7 @@ public class RoomServiceImpl implements RoomService {
         var info = new RoomInfoSupport(resources, sensitiveWords);
         var cover = StringUtils.hasText(command.getCoverKey()) ? info.requireUploadedCover(command.getCoverKey()) : null;
         var defaults = settings.cached();
-        var row = saveRoom(owner, command, cover, info, defaults);
+        var row = saveRoom(owner, command, cover, info, defaults, null);
         history.admin(row.getRoomNo(), adminId, RoomOperationType.CREATE, creationData(row));
         return RoomViews.of(row, cover == null ? null : defaults.getDefaultRoomCoverKey());
     }
@@ -131,6 +130,22 @@ public class RoomServiceImpl implements RoomService {
     /** 创建记录只保留名称及房主，避免写入审核凭证。 */
     private static java.util.Map<String, String> creationData(RoomInfoDO row) {
         return java.util.Map.of(RoomInfoField.ROOM_NAME.getField(), row.getRoomName(), "ownerUserId", row.getOwnerUserId());
+    }
+
+    /** 个人主页只查询目标房间号，密码和黑名单由实际进房时校验。 */
+    @Override
+    public String track(String userId) {
+        var target = accounts.getByUserId(userId);
+        // 与个人主页的可见性保持一致，不公开已注销账号的在房信息。
+        if (target == null || AccountStatus.CANCELLED.matches(target.getStatus())) {
+            throw new BizException(ErrorCode.NOT_FOUND);
+        }
+        String roomNo = snapshots.currentRoomNo(userId);
+        // 解散事务可能已提交而 Redis 还在清理，返回前复核房间状态。
+        if (roomNo != null && rooms.active(roomNo)) {
+            return roomNo;
+        }
+        return rooms.getActiveRoomNoByOwner(userId);
     }
 
     @Override
@@ -141,13 +156,28 @@ public class RoomServiceImpl implements RoomService {
             throw new BizException(ErrorCode.NOT_FOUND, "房间不存在");
         }
         // 复用客户端封面审核规则，基础资料查询不依赖在房成员快照。
-        RoomView view = RoomViews.forApp(resources, settings, List.of(row)).getFirst();
-        // 原图未公开时，只有房主和管理员能取回编辑所需的原始键。
-        if (row.getCoverKey() != null && (row.getCoverKey().equals(view.getCoverKey())
-                || row.getOwnerUserId().equals(viewerId) || admins.canEdit(roomNo, viewerId))) {
-            view.setDetailCoverKey(row.getCoverKey());
+        RoomView view = RoomViews.forApp(resources, settings, List.of(row), viewerId).getFirst();
+        // 申请信息仅在房主详情显示，列表和普通访客不读取申请表。
+        if (row.getOwnerUserId().equals(viewerId)) {
+            fillDissolveStatus(view);
         }
         return view;
+    }
+
+    /** 房主只看最新一条申请，拒绝后清除倒计时。 */
+    private void fillDissolveStatus(RoomView view) {
+        var latest = dissolveRequests.latest(view.getRoomNo());
+        if (latest == null) {
+            return;
+        }
+        view.setDissolveReviewStatus(latest.getReviewStatus());
+        view.setDissolveExpireTime(switch (latest.getReviewStatus()) {
+            case PENDING -> latest.getExpireTime();
+            case REJECTED -> null;
+            // 读取房间与读取申请之间可能已正式解散。
+            case APPROVED, AUTO_APPROVED, ADMIN_DISSOLVED, OWNER_CANCELLED ->
+                    throw new BizException(ErrorCode.NOT_FOUND, "房间不存在");
+        });
     }
 
     /**
@@ -162,7 +192,7 @@ public class RoomServiceImpl implements RoomService {
         // 先在数据库筛选再多取一条，避免跨国房间挤占本页名额，导致游标提前结束。
         List<RoomInfoDO> rows = rooms.listBeforeId(countryCode, CursorPages.id(cursor), CursorPages.fetchSize(pageSize));
         List<RoomInfoDO> page = CursorPages.pageRows(rows, pageSize);
-        List<RoomView> items = cards.list(page);
+        List<RoomView> items = cards.list(page, condition.getViewerUserId());
         return CursorPages.page(rows.size(), pageSize, page, RoomInfoDO::getCreated, RoomInfoDO::getId, items);
     }
 
@@ -172,7 +202,7 @@ public class RoomServiceImpl implements RoomService {
     }
 
     /**
-     * 后台分页。含已解散，封面键不按审核状态过滤。
+     * 后台分页包含已解散房间，封面按公开规则展示。
      */
     @Override
     public OffsetPage<RoomView> page(RoomAdminQuery query) {
@@ -185,40 +215,30 @@ public class RoomServiceImpl implements RoomService {
         filter.setStatus(RoomFilters.statusFilter(condition.getStatus()));
         Page<RoomInfoDO> result = rooms.page(new Page<>(pageNo, pageSize), filter);
         List<RoomInfoDO> records = result.getRecords();
-        List<RoomView> items = new ArrayList<>();
-        // 后台要看未过审的封面，这里不按审核状态把键滤掉。
-        for (RoomInfoDO row : records) {
-            items.add(RoomViews.of(row, row.getCoverKey()));
-        }
+        // 普通管理列表只看公开封面，原始图片保留在专用审核入口。
+        List<RoomView> items = RoomViews.forApp(resources, settings, records);
         return new OffsetPage<>(items, result.getTotal(), pageNo, pageSize);
     }
 
-    /**
-     * 房主解散当前未解散的房间。
-     */
+    /** 后台直接解散不要求房主先发起申请。 */
     @Override
-    public void dissolve(RoomSessionCommand operator) {
-        RoomInfoDO row = requireOwnedRoom(operator.roomNo(), operator.userId());
-        // 等待房间行锁期间可能已经离房或切房，写入前再核对原会话。
-        if (sessions.requireSession(operator).roomRole() != RoomRole.OWNER) {
-            throw new BizException(ErrorCode.ROOM_PERMISSION_DENIED);
-        }
-        dissolveActive(row);
-        history.record(row, operator.userId(), RoomOperationType.DISSOLVE, null, null);
-    }
-
-    /**
-     * 后台解散一间仍有效的房间。
-     */
-    @Override
+    @Transactional(transactionManager = "userTransactionManager")
     public void dissolveByRoomNo(String roomNo, long adminId) {
-        RoomInfoDO row = rooms.getByRoomNo(roomNo);
-        // 房间号不存在时不能把解散写成成功。
+        RoomInfoDO row = rooms.lock(roomNo);
         if (row == null) {
             throw new BizException(ErrorCode.NOT_FOUND, "房间不存在");
         }
-        dissolveActive(row);
-        history.admin(roomNo, adminId, RoomOperationType.DISSOLVE, null);
+        if (!RoomStatus.ACTIVE.matches(row.getStatus())) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "房间已解散");
+        }
+        // 和房主申请、运营审核共用房间锁，保证解散后不遗留待审申请。
+        Long id = dissolveRequests.pendingId(roomNo);
+        if (id != null && dissolveRequests.adminDissolve(id, adminId,
+                RoomDissolveReviewStatus.ADMIN_DISSOLVED.getSystemRemark()) != 1) {
+            throw new BizException(ErrorCode.CONFLICT, "申请已处理，请刷新后重试");
+        }
+        lifecycle.close(roomNo);
+        history.admin(roomNo, adminId, RoomOperationType.DISSOLVE, id == null ? null : java.util.Map.of("requestId", id));
     }
 
     /**
@@ -245,7 +265,7 @@ public class RoomServiceImpl implements RoomService {
      * 保存新房资料及初始麦位设置，提交后启动封面机器审核。
      */
     private RoomInfoDO saveRoom(UserAccountDO owner, CreateRoomCommand command, MediaResourceDO cover,
-            RoomInfoSupport info, RoomSetting defaults) {
+            RoomInfoSupport info, RoomSetting defaults, String submitter) {
         RoomInfoDO row = new RoomInfoDO();
         row.setRoomNo(allocateRoomNo());
         row.setOwnerUserId(owner.getUserId());
@@ -268,31 +288,9 @@ public class RoomServiceImpl implements RoomService {
         row.setModified(now);
         insertRoom(row);
         if (cover != null) {
-            reviews.runMachine(List.of(reviews.open(cover)));
+            covers.submit(submitter, null, cover);
         }
         return row;
-    }
-
-    /**
-     * 确认是房主自己的房间。
-     */
-    private RoomInfoDO requireOwnedRoom(String roomNo, String ownerUserId) {
-        RoomFilters.requireText(roomNo);
-        RoomFilters.requireText(ownerUserId);
-        RoomInfoDO row = rooms.lock(roomNo.strip());
-        RoomAccessPolicy.requireOwner(row, ownerUserId.strip());
-        return row;
-    }
-
-    /**
-     * 把仍有效的房间写成已解散。
-     */
-    private void dissolveActive(RoomInfoDO row) {
-        // 条件更新碰不到未解散的行，说明并发下已经解散过，不能再报成功。
-        if (rooms.dissolve(row.getRoomNo(), AppClock.now()) == 0) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "房间已解散");
-        }
-        lifecycle.close(row.getRoomNo());
     }
 
     /**

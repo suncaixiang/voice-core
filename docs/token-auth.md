@@ -73,7 +73,15 @@ APP 登录使用不透明的 Access Token 和 Refresh Token。Redis 里只保存
 
 `expiresIn` 是 Access Token 剩余秒数。`refreshExpiresIn` 是会话剩余秒数。`expireAt` 是会话到期的 Unix 毫秒。登录和刷新响应都带 `Cache-Control: no-store`。
 
-第三方登录校验没有改。游客、设备号、年龄和名额规则也没有改。
+第三方授权验证继续复用 `IdentityTokenManager`，游客、设备号、年龄和注册名额规则不变。
+
+### 第三方账号关联
+
+存量库上线前执行一次 [upgrade-user-identity.sql](upgrade-user-identity.sql)，新库参考 [user-identity.sql](user-identity.sql)。正式用户每个平台最多有一条记录。保留 `uk_provider_subject` 防止跨账号占用，平台用户号按大小写精确匹配。`user_account.login_method` 只记录首次注册方式，不用于推断绑定状态。接口详见 [App 登录对接文档](../../voice-app/voice-app-web/docs/token-auth.md#第三方账号绑定与解绑)。
+
+- 绑定只插入校验后的第三方身份。先检查全局归属，再检查本人是否已经使用该平台。唯一键冲突在事务回滚后复查，不能调用自动登录或转移原绑定。邮箱不作为归属依据。
+- 绑定和解绑先锁本人账号，再复核账号状态及原登录会话。解绑锁定当前全部绑定并保留至少一个，注销在原清理事务中释放所有身份。
+- 平台验证及头像转存均在事务外。正式登录在账号行锁内复核平台用户号、所属账号和已有的绑定编号，再签发新会话。若预读的绑定失效，拒绝该次登录。用户再次主动登录时按最新绑定处理。
 
 ### 游客权限与 IM 注册
 
@@ -81,7 +89,9 @@ APP 登录使用不透明的 Access Token 和 Refresh Token。Redis 里只保存
 
 只有正式账号注册时写入 IM 待注册记录。签发 Chat 凭证先校验当前账号类型，私聊还要在补注册任一方之前校验双方均为正常正式账号。`profiles` 沿用原资料查询规则，不按类型筛选，也不触发注册。
 
-补偿只扫描 `user_im_account` 的 `PENDING` 和 `FAILED`。每条任务持有用户注册锁后复核 IM 状态，再通过 `UserAccountMapper.getByUserId` 读取当前账号。游客标记 `SKIPPED_GUEST` 后退出补偿，正式账号仍按原策略重试。已有 `REGISTERED` 记录不做迁移。
+补偿扫描 `user_im_account` 的 `PENDING`、`FAILED`、`DELETE_PENDING`。任务取得单用户 IM 锁后重读当前行。待注册或失败时通过 `UserAccountMapper.getByUserId` 读取业务账号，游客标记 `SKIPPED_GUEST`，已注销的正式账号转为待删除，其他正式账号继续注册。
+
+正式账号注销时，事务内写入 `DELETE_PENDING`。提交后尝试强退并删除声网用户，删除成功或远端用户已不存在时清除本地 IM 行。远端不可用、未配置或抢锁失败时保留待办，交由同一补偿任务再次处理。游客注销不创建 IM 记录。
 
 ## 访问凭证
 
@@ -155,7 +165,7 @@ Key 自然过期后，没有标记就不再区分「没这个 Token」和「Toke
 
 `POST /app/auth/logout` 需要 Access Token。`LoginSessions.revokeCurrent(userId, sessionId)` 只撤销本次认证的登录。匹配时撤销关联凭证，清理该登录的在房状态和实时连接。迟到的旧设备退出请求不影响新登录。账号保留，可以再次登录。
 
-`POST /app/auth/cancel` 会先撤销账号的 Redis 登录会话，再注销账号。`LoginFilter` 发现账号被封禁时通知清理对应登录的房间会话并返回 `40301`。
+`POST /app/auth/cancel` 先撤销登录会话，随后在同一业务库事务内注销账号、释放绑定、[清理关注及好友关系](relation.md#注销账号)、[解散本人房间并移除管理员身份](room.md#账号注销)。提交后复核期间新签发的登录会话，迟到的登录若发现账号已注销，仅撤销本次会话。`LoginFilter` 发现账号被封禁时通知清理对应登录的房间会话并返回 `40301`。
 
 ## 错误码
 

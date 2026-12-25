@@ -36,11 +36,11 @@ final class MediaReviewPolicy {
             return Optional.empty();
         }
         boolean passed = MachineReviewStatus.PASS.matches(row.getMachineStatus());
-        // 超时或尚未拿到明确结果时保留提交时的默认图。
+        // 尚无明确结论时保持审核中，由各场景按查看人选择图片。
         if (!passed && !MachineReviewStatus.REJECT.matches(row.getMachineStatus())) {
             return Optional.empty();
         }
-        return Optional.of(new MediaReviewDecision(row.getId(), row.getResourceId(), passed, false));
+        return Optional.of(new MediaReviewDecision(row.getId(), row.getResourceId(), passed, row.getObjectKey(), null));
     }
 
     /**

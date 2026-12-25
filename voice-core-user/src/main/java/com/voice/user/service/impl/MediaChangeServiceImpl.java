@@ -2,8 +2,6 @@ package com.voice.user.service.impl;
 
 import com.voice.common.error.BizException;
 import com.voice.common.error.ErrorCode;
-import com.voice.common.text.AppClock;
-import com.voice.config.service.UserSettingService;
 import com.voice.infrastructure.media.ImageScene;
 import com.voice.user.dao.UserAccountMapper;
 import com.voice.user.dataobject.UserAccountDO;
@@ -30,12 +28,9 @@ public class MediaChangeServiceImpl implements MediaChangeService {
     /** 本次申请绑定的图片资源。 */
     @Resource
     private MediaResourceService resources;
-    /** 用户账号。通过后写新图，拒绝后写成默认图。 */
+    /** 账号图片列只保存公开键，拒绝时清空，默认图在查询时选取。 */
     @Resource
     private UserAccountMapper accounts;
-    /** 默认头像和默认背景图。 */
-    @Resource
-    private UserSettingService userSettings;
 
     /**
      * 同一申请重复提交时保留原审核单。
@@ -56,16 +51,8 @@ public class MediaChangeServiceImpl implements MediaChangeService {
     @Override
     public MediaChangeRequestDO submit(String userId, ImageScene scene, MediaResourceDO resource,
                                 String previousKey, long reviewId) {
-        cancelOpen(userId, scene);
-        MediaChangeRequestDO row = new MediaChangeRequestDO();
-        row.setUserId(userId);
-        row.setScene(scene.name());
-        row.setResourceId(resource.getId());
-        row.setReviewId(reviewId);
-        row.setObjectKey(resource.getObjectKey());
-        row.setPreviousKey(previousKey);
-        row.setStatus(MediaChangeStatus.REVIEWING.name());
-        row.setCreated(AppClock.now());
+        retireSuperseded(userId, scene, previousKey);
+        var row = MediaChangeRequestDO.pending(userId, scene, resource, previousKey, reviewId);
         changes.insert(row);
         return row;
     }
@@ -75,8 +62,19 @@ public class MediaChangeServiceImpl implements MediaChangeService {
      */
     @Override
     public void cancelOpen(String userId, ImageScene scene) {
-        // 同一场景可能有多条未完成申请，都要取消，否则旧图还会盖住新图。
+        retireSuperseded(userId, scene, null);
+        Long latest = changes.latestId(userId, scene.name());
+        if (latest != null) {
+            changes.clearFinished(latest);
+        }
+    }
+
+    /** 已公开的机审通过图仍可能被人工撤回。只释放未形成审核结论的旧资源。 */
+    private void retireSuperseded(String userId, ImageScene scene, String retainedKey) {
         for (MediaChangeRequestDO open : changes.listReviewing(userId, scene.name())) {
+            if (retainedKey != null && retainedKey.equals(open.getObjectKey())) {
+                continue;
+            }
             open.setStatus(MediaChangeStatus.CANCELLED.name());
             changes.finish(open);
             resources.markUploaded(open.getResourceId());
@@ -95,7 +93,14 @@ public class MediaChangeServiceImpl implements MediaChangeService {
         }
         // 通过和拒绝都立即生效，人工未定案时保留申请供后续复核或换图取消。
         resources.complete(decision.resourceId(), decision.passed());
-        publish(account, row, decision.passed());
+        ImageScene scene = ImageScene.parse(row.getScene());
+        // 新图审核中，上一张公开图仍可被人工撤销，但不能把老图重新写成新图。
+        if (row.getId().equals(changes.latestId(userId, row.getScene()))) {
+            publish(account, scene, decision.passed() ? row.getObjectKey() : null);
+            retireSuperseded(userId, scene, row.getObjectKey());
+        } else if (!decision.passed() && row.getObjectKey().equals(published(account, scene))) {
+            publish(account, scene, null);
+        }
         if (decision.human()) {
             row.setStatus(decision.passed() ? MediaChangeStatus.PASSED.name() : MediaChangeStatus.REJECTED.name());
             changes.finish(row);
@@ -117,10 +122,13 @@ public class MediaChangeServiceImpl implements MediaChangeService {
         return true;
     }
 
-    /** 只更新对应图片列，未配置默认图时显式清空，避免旧图继续展示。 */
-    private void publish(UserAccountDO account, MediaChangeRequestDO row, boolean passed) {
-        ImageScene scene = ImageScene.parse(row.getScene());
-        String key = passed ? row.getObjectKey() : userSettings.defaultImage(scene, account.getGender());
+    /** 同一账号行锁下核对上一张公开图片。 */
+    private static String published(UserAccountDO account, ImageScene scene) {
+        return scene == ImageScene.AVATAR ? account.getAvatarKey() : account.getBackgroundKey();
+    }
+
+    /** 只更新对应公开列，拒绝后所有人按当前配置选择默认图。 */
+    private void publish(UserAccountDO account, ImageScene scene, String key) {
         // 人工确认机审的同一结论时，无需重复改账号。
         if (scene == ImageScene.AVATAR) {
             if (!java.util.Objects.equals(key, account.getAvatarKey())) {

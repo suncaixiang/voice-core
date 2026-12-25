@@ -1,5 +1,10 @@
 package com.voice.user.service.impl;
 
+import com.baomidou.mybatisplus.annotation.DbType;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder;
+import com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor;
+import com.baomidou.mybatisplus.extension.plugins.inner.PaginationInnerInterceptor;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.voice.common.error.BizException;
@@ -14,12 +19,18 @@ import com.voice.user.dataobject.MediaResourceDO;
 import com.voice.user.dataobject.UserFeedbackDO;
 import com.voice.user.model.AdminFeedbackQuery;
 import com.voice.user.model.command.SubmitFeedbackCommand;
+import com.zaxxer.hikari.HikariDataSource;
+import org.apache.ibatis.mapping.Environment;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mybatis.spring.SqlSessionTemplate;
+import org.mybatis.spring.transaction.SpringManagedTransactionFactory;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.List;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -60,6 +71,58 @@ class UserFeedbackServiceImplTest {
         ReflectionTestUtils.setField(media, "storage", storage);
         ReflectionTestUtils.setField(service, "resources", media);
         ReflectionTestUtils.setField(service, "json", new ObjectMapper());
+    }
+
+    /** 通过真实 Mapper 验证反馈提交时的客户端信息和历史空字段都能被后台读取。 */
+    @Test
+    void readsClientEnvironmentFromFeedbackRow() {
+        try (var pool = new HikariDataSource()) {
+            pool.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL");
+            // H2 用文本列模拟 MySQL 存储的附件数组，反馈的设备信息允许全部留空。
+            new JdbcTemplate(pool).execute("""
+                    CREATE TABLE user_feedback(id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id CHAR(8),
+                      issue_type VARCHAR(32) NOT NULL, description TEXT NOT NULL, whatsapp TEXT, attachments TEXT,
+                      app_version VARCHAR(32), platform VARCHAR(16), device_model VARCHAR(128), os_version VARCHAR(32),
+                      client_language VARCHAR(32), created TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                      modified TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP)
+                    """);
+            var config = new MybatisConfiguration(new Environment("test", new SpringManagedTransactionFactory(), pool));
+            config.setMapUnderscoreToCamelCase(true);
+            var interceptor = new MybatisPlusInterceptor();
+            interceptor.addInnerInterceptor(new PaginationInnerInterceptor(DbType.H2));
+            config.addInterceptor(interceptor);
+            config.addMapper(UserFeedbackMapper.class);
+            var session = new SqlSessionTemplate(new MybatisSqlSessionFactoryBuilder().build(config));
+            ReflectionTestUtils.setField(service, "feedback", session.getMapper(UserFeedbackMapper.class));
+
+            service.submit(command());
+            var current = command();
+            current.setUserId(null);
+            current.setIssueType("LOGIN_REGISTRATION");
+            current.setAppVersion("1.2.3");
+            current.setPlatform("IOS");
+            current.setDeviceModel("iPhone 15 Pro");
+            current.setOsVersion("18.2.1");
+            current.setLanguage("zh-CN");
+            service.submit(current);
+
+            var rows = service.page(new AdminFeedbackQuery()).items();
+            assertEquals(2, rows.size());
+            var latest = rows.getFirst();
+            assertNull(latest.getUserId());
+            assertEquals("1.2.3", latest.getAppVersion());
+            assertEquals("IOS", latest.getPlatform());
+            assertEquals("iPhone 15 Pro", latest.getDeviceModel());
+            assertEquals("18.2.1", latest.getOsVersion());
+            assertEquals("zh-CN", latest.getLanguage());
+            var previous = rows.getLast();
+            assertEquals(USER, previous.getUserId());
+            assertNull(previous.getAppVersion());
+            assertNull(previous.getPlatform());
+            assertNull(previous.getDeviceModel());
+            assertNull(previous.getOsVersion());
+            assertNull(previous.getLanguage());
+        }
     }
 
     /** 只要求选择类型和说明，保留数字前导零及可见字符边界。 */

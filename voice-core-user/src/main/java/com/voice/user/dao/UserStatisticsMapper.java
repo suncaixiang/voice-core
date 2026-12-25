@@ -17,6 +17,45 @@ import java.util.List;
  */
 @Mapper
 public interface UserStatisticsMapper extends BaseMapper<UserStatisticsDO> {
+    /** 按账号集合聚合双向关系，左连接保留最后一条关系已删除的用户。 */
+    @Select("""
+            <script>
+            SELECT a.user_id, COALESCE(outgoing.num, 0) AS following_count,
+                   COALESCE(incoming.num, 0) AS follower_count, COALESCE(outgoing.mutual, 0) AS friend_count
+            FROM user_account a
+            LEFT JOIN (
+                SELECT f.follower_id, COUNT(*) AS num, COUNT(p.follower_id) AS mutual
+                FROM user_follow f LEFT JOIN user_follow p
+                  ON p.follower_id = f.following_id AND p.following_id = f.follower_id
+                WHERE f.follower_id IN
+                <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+                GROUP BY f.follower_id
+            ) outgoing ON outgoing.follower_id = a.user_id
+            LEFT JOIN (
+                SELECT following_id, COUNT(*) AS num FROM user_follow WHERE following_id IN
+                <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+                GROUP BY following_id
+            ) incoming ON incoming.following_id = a.user_id
+            WHERE a.user_id IN
+            <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+            ORDER BY a.user_id
+            </script>
+            """)
+    List<UserStatisticsDO> countRelations(@Param("ids") List<String> ids);
+
+    /** 仅重置本批关联账号的统计，缺行时一并补齐。 */
+    @Insert("""
+            <script>
+            INSERT INTO user_statistics(user_id, following_count, follower_count, friend_count, modified) VALUES
+            <foreach collection="rows" item="row" separator=",">
+                (#{row.userId}, #{row.followingCount}, #{row.followerCount}, #{row.friendCount}, #{now})
+            </foreach>
+            ON DUPLICATE KEY UPDATE following_count = VALUES(following_count),
+                follower_count = VALUES(follower_count), friend_count = VALUES(friend_count), modified = #{now}
+            </script>
+            """)
+    void replaceBatch(@Param("rows") List<UserStatisticsDO> rows, @Param("now") LocalDateTime now);
+
     /**
      * 按 8 位用户号取统计行。
      *

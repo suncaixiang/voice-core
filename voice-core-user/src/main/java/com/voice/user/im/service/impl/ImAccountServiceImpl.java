@@ -97,8 +97,8 @@ public class ImAccountServiceImpl implements ImAccountService {
         for (UserImAccountDO row : rows) {
             String userId = row.getUserId();
             if (userId != null) {
-                // 游标锁内只投递，账号锁与远程注册都在工作线程执行。
-                if (!tasks.register(() -> registration.retryRegistration(userId))) {
+                // 游标锁内只投递，账号锁与远程注册、删除都在工作线程执行。
+                if (!tasks.register(() -> registration.processPending(userId))) {
                     return accepted;
                 }
                 sent.incrementAndGet();
@@ -182,27 +182,13 @@ public class ImAccountServiceImpl implements ImAccountService {
         }
     }
 
+    /** 注销事务已经记录删除待办，抢不到锁或远端异常时由原有扫描器继续。 */
     @Override
     public void removeQuietly(String userId) {
-        UserImAccountDO row = accounts.getByUserId(userId);
-        String username = row == null ? ImUserIds.of(userId) : row.getImUserId();
-        if (chat.ready()) {
-            try {
-                chat.disconnect(username);
-            } catch (RuntimeException ex) {
-                // 强退失败仍继续删远端用户，避免注销停在半路。
-                LOG.warn("声网 Chat 注销前强退失败 username={}", username);
-            }
-            try {
-                chat.delete(username);
-            } catch (RuntimeException ex) {
-                // 远端删不掉也要清本地行，否则这个号无法再注册。
-                LOG.warn("声网 Chat 删除用户失败 username={}", username);
-            }
-        }
-        // 没有本地行就不必删库。有行则注销后本地也不再保留。
-        if (row != null && row.getId() != null) {
-            accounts.deleteById(row.getId());
+        try {
+            registration.processPending(userId);
+        } catch (RuntimeException ex) {
+            LOG.warn("IM 删除等待重试 userId={} type={}", userId, ex.getClass().getSimpleName());
         }
     }
 

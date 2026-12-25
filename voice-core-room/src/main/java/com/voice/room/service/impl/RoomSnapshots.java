@@ -33,6 +33,35 @@ class RoomSnapshots {
         this.redis = redis;
     }
 
+    /** 按用户号查找已确认且仍有效的房间，不读取对方的登录凭证，也不续期。 */
+    String currentRoomNo(String userId) {
+        try {
+            var index = redis.<String, String>getMap(RoomRedisKeys.user(userId));
+            String room = index.get("room");
+            if (room == null || confirmedIn(room, userId)) {
+                return room;
+            }
+            // 读索引与复核间可能发生切房，仅在房间号变化时复核一次新房间。
+            String next = index.get("room");
+            return next != null && !room.equals(next) && confirmedIn(next, userId) ? next : null;
+        } catch (RedisException ex) {
+            throw RoomScripts.unavailable("track", ex);
+        }
+    }
+
+    /** 房间关闭后用户索引可能尚未回收，Track 应忽略已关闭的房间。 */
+    private boolean confirmedIn(String room, String userId) {
+        try {
+            return online(room, userId);
+        } catch (BizException ex) {
+            if (ex.errorCode() == ErrorCode.NOT_FOUND) {
+                return false;
+            }
+            // 存储故障不能当作用户离房，否则会把访问者引向错误的房间。
+            throw ex;
+        }
+    }
+
     /**
      * 同一时刻核对成员存在且尚未超时。
      */

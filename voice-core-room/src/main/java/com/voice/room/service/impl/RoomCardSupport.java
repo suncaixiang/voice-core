@@ -6,8 +6,7 @@ import com.voice.config.util.CountryFlags;
 import com.voice.room.dataobject.RoomInfoDO;
 import com.voice.room.model.RoomView;
 import com.voice.room.util.RoomViews;
-import com.voice.user.dao.UserAccountMapper;
-import com.voice.user.dataobject.UserAccountDO;
+import com.voice.user.service.ProfileImageDisplayService;
 import com.voice.user.service.MediaResourceService;
 import org.springframework.stereotype.Component;
 
@@ -31,38 +30,38 @@ class RoomCardSupport {
     /** 已确认在房的成员快照。 */
     private final RoomSnapshots snapshots;
     /** 按用户号批量获取头像。 */
-    private final UserAccountMapper accounts;
+    private final ProfileImageDisplayService images;
     /** 复用客户端启用国家列表，后台换图后随国家缓存更新。 */
     private final CountryService countries;
 
     /** 列表读取不依赖进房会话，也不触发房间权限回填。 */
     RoomCardSupport(MediaResourceService resources, RoomSettingService settings,
-                    RoomSnapshots snapshots, UserAccountMapper accounts, CountryService countries) {
+                    RoomSnapshots snapshots, ProfileImageDisplayService images, CountryService countries) {
         this.resources = resources;
         this.settings = settings;
         this.snapshots = snapshots;
-        this.accounts = accounts;
+        this.images = images;
         this.countries = countries;
     }
 
     /** 只处理游标截取后的当前页，保持原排序，不查询用于判断下一页的额外房间。 */
-    List<RoomView> list(List<? extends RoomInfoDO> rows) {
+    List<RoomView> list(List<? extends RoomInfoDO> rows, String viewer) {
         if (rows.isEmpty()) {
             return List.of();
         }
         List<String> roomNos = rows.stream().map(RoomInfoDO::getRoomNo).distinct().toList();
         Map<String, RoomOnlinePreview> previews = snapshots.previews(roomNos).stream()
                 .collect(Collectors.toMap(RoomOnlinePreview::roomNo, Function.identity()));
-        return list(rows, previews);
+        return list(rows, previews, viewer);
     }
 
     /** 在线列表直接使用筛选时的成员快照，避免二次读取时人数变成零或头像与人数不一致。 */
-    List<RoomView> list(List<? extends RoomInfoDO> rows, Map<String, RoomOnlinePreview> previews) {
+    List<RoomView> list(List<? extends RoomInfoDO> rows, Map<String, RoomOnlinePreview> previews, String viewer) {
         if (rows.isEmpty()) {
             return List.of();
         }
-        List<RoomView> items = RoomViews.forApp(resources, settings, rows);
-        Map<String, String> avatars = avatars(previews);
+        List<RoomView> items = RoomViews.forApp(resources, settings, rows, viewer);
+        Map<String, String> avatars = avatars(previews, viewer);
         // 整页只读取一次启用国家，避免每张卡片都访问缓存。停用国家和缺图均保留房间。
         CountryFlags flags = new CountryFlags(countries.enabled());
         for (RoomView item : items) {
@@ -80,14 +79,11 @@ class RoomCardSupport {
     }
 
     /** 整页最多查询一次账号表，全部空房时不生成空的 IN 条件。 */
-    private Map<String, String> avatars(Map<String, RoomOnlinePreview> previews) {
+    private Map<String, String> avatars(Map<String, RoomOnlinePreview> previews, String viewer) {
         List<String> ids = previews.values().stream().flatMap(row -> row.userIds().stream()).distinct().toList();
         if (ids.isEmpty()) {
             return Map.of();
         }
-        // 历史账号可能没有头像或仅有空白值，不能拼成桶根地址。
-        return accounts.listPublicAvatars(ids).stream()
-                .filter(row -> row.getAvatarKey() != null && !row.getAvatarKey().isBlank())
-                .collect(Collectors.toMap(UserAccountDO::getUserId, UserAccountDO::getAvatarKey));
+        return images.avatars(viewer, ids);
     }
 }

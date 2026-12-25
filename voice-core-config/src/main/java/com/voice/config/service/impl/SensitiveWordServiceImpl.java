@@ -34,6 +34,12 @@ public class SensitiveWordServiceImpl implements SensitiveWordService {
     @Resource
     private SensitiveWordCache cache;
 
+    /** 返回清洗后的全量词库，空数组表示客户端也应清空本地词库。 */
+    @Override
+    public java.util.List<String> listWords() {
+        return cache.words();
+    }
+
     /**
      * 替换屏蔽词。词从缓存取，没有缓存时再读库。
      *
@@ -82,6 +88,7 @@ public class SensitiveWordServiceImpl implements SensitiveWordService {
      * 写入一条，并清掉匹配缓存。
      */
     @Override
+    @org.springframework.transaction.annotation.Transactional(transactionManager = "userTransactionManager")
     public long create(SensitiveWordCommand command) {
         SensitiveWordDO row = normalize(command);
         row.setId(0L);

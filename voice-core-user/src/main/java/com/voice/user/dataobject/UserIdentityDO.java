@@ -5,6 +5,8 @@ import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
 
+import java.time.LocalDateTime;
+
 /**
  * 平台身份。把 Facebook、Google 或 Apple 的用户号绑到账号上。
  *
@@ -24,4 +26,8 @@ public class UserIdentityDO {
     private String providerSubject;
     /** 平台邮箱。令牌里没有或未授权时为空。APP 不返回。 */
     private String email;
+    /** 创建时间，由数据库维护。 */
+    private LocalDateTime created;
+    /** 更新时间，由数据库维护。 */
+    private LocalDateTime modified;
 }

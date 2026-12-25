@@ -10,6 +10,7 @@ import com.voice.user.dataobject.UserAccountDO;
 import com.voice.user.enums.AccountStatus;
 import com.voice.user.enums.AccountType;
 import com.voice.user.enums.LoginMethod;
+import com.voice.user.model.LoginIdentity;
 import com.voice.user.im.service.ImAccountService;
 import com.voice.user.model.command.RegularAccountCommand;
 import com.voice.user.util.GuestNames;
@@ -83,15 +84,15 @@ class AccountRegistration {
      * 用第三方身份新建普通用户。资料未完成，创建时只预检名额。
      *
      * @param command 登录方式、平台用户号、昵称、设备号和 IP
-     * @return 新建的普通用户
+     * @return 首次登录绑定
      */
-    UserAccountDO saveRegular(RegularAccountCommand command) {
+    LoginIdentity saveRegular(RegularAccountCommand command) {
         // 正式注册先预检名额。游客、资料未完成、已注销都不计入。
         quota.requireAvailable(command.getDeviceId(), command.getIp());
         UserAccountDO account = base(command.getDeviceId(), command.getIp());
         account.setAccountType(AccountType.REGULAR.name());
         account.setStatus(AccountStatus.INCOMPLETE.name());
-        account.setLoginMethod(command.getProvider());
+        account.setLoginMethod(command.getProvider().name());
         // 先按平台原文判断长度，通过后再替换屏蔽词。
         account.setNickname(maskNickname(Nicknames.optional(command.getNickname())));
         // 三方头像已经转成对象键。没有时留空，等用户以后自己提交。
@@ -102,9 +103,9 @@ class AccountRegistration {
         accounts.insert(account);
         // 关注统计从 0 开始。没有这一行时关注会再插入。
         statistics.insertIgnore(account.getUserId(), AppClock.now());
-        identityBindings.bind(account.getUserId(), command.getProvider(), command.getSubject(), command.getEmail());
+        var identity = identityBindings.bind(account.getUserId(), command.getProvider(), command.getSubject(), command.getEmail());
         imAccounts.enqueue(account.getUserId());
-        return account;
+        return identity;
     }
 
     /**

@@ -8,7 +8,7 @@ package com.voice.room.service;
  */
 public interface RoomLifecycleService {
     /**
-     * 解散时清理管理员及在线会话。
+     * 事务内正式解散并清理管理员、黑名单，提交后关闭准入并清理在线会话。
      */
     void close(String roomNo);
 
