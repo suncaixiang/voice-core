@@ -1,11 +1,18 @@
 package com.voice.room.service.impl;
 
+import com.voice.common.error.BizException;
+import com.voice.common.error.ErrorCode;
 import com.voice.room.dao.RoomInfoMapper;
 import com.voice.room.model.RoomSessionView;
 import com.voice.room.model.command.RoomSessionCommand;
 import com.voice.room.service.RoomSessionService;
+import com.voice.user.dao.UserAccountMapper;
+import com.voice.user.enums.AccountType;
+import com.voice.user.manager.LoginSessions;
 import jakarta.annotation.Resource;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.UUID;
 
@@ -34,6 +41,15 @@ public class RoomSessionServiceImpl implements RoomSessionService {
     /** 声网听众凭证。 */
     @Resource
     private RoomRtc rtc;
+    /** 游客进房写入与转正互斥，只在写入 Redis 的短事务内锁账号。 */
+    @Resource
+    private PlatformTransactionManager userTransactionManager;
+    /** 账号类型及状态以拿到行锁后的结果为准。 */
+    @Resource
+    private UserAccountMapper accounts;
+    /** 防止等待期间失效的游客会话写入房间。 */
+    @Resource
+    private LoginSessions loginSessions;
 
     @Override
     public boolean heartbeat(String roomNo, String userId, String loginSessionId) {
@@ -54,9 +70,32 @@ public class RoomSessionServiceImpl implements RoomSessionService {
         // 公开房和未携带密码的请求沿用快照路径，不读取密码摘要。
         String proof = password == null || password.isEmpty() ? ""
                 : passwords.verify(rooms.getByRoomNo(command.roomNo()), password);
-        RoomSessionView session = snapshot.admit(command.roomNo(), command.userId(), () ->
-                sessionStore.join(command.roomNo(), command, UUID.randomUUID().toString(), rtc.uid(), requestId, proof));
+        // 缓存回填、密码校验和 RTC 签发均在游客账号锁外执行。
+        RoomSessionView session = snapshot.admit(command.roomNo(), command.userId(), () -> apply(command, requestId, proof));
         return rtc.issue(session);
+    }
+
+    /** 先入房则转正时清理，先转正则拒绝迟到的游客申请。续签不经过这里。 */
+    private RoomSessionView apply(RoomSessionCommand command, String requestId, String proof) {
+        if (!AccountType.GUEST.matches(command.accountType())) {
+            return createSession(command, requestId, proof);
+        }
+        return new TransactionTemplate(userTransactionManager).execute(tx -> {
+            var current = accounts.lockRelationAccount(command.userId());
+            if (current == null || !AccountType.GUEST.matches(current.getAccountType())
+                    || !command.status().equals(current.getStatus())) {
+                throw new BizException(ErrorCode.ROOM_PERMISSION_DENIED);
+            }
+            if (!loginSessions.matchesCurrent(command.userId(), command.loginSessionId())) {
+                throw new BizException(ErrorCode.SESSION_REVOKED);
+            }
+            return createSession(command, requestId, proof);
+        });
+    }
+
+    /** 首次申请生成独立的临时编号，网络重试由进房脚本按请求号去重。 */
+    private RoomSessionView createSession(RoomSessionCommand command, String requestId, String proof) {
+        return sessionStore.join(command.roomNo(), command, UUID.randomUUID().toString(), rtc.uid(), requestId, proof);
     }
 
     @Override
@@ -70,6 +109,11 @@ public class RoomSessionServiceImpl implements RoomSessionService {
     public void leave(RoomSessionCommand command) {
         // 迟到的 leave 对不上当前 sid 时脚本直接忽略。
         sessionStore.leave(command);
+    }
+
+    @Override
+    public void leaveByLoginSession(String userId, String loginSessionId) {
+        sessionStore.leaveByLoginSession(userId, loginSessionId);
     }
 
     @Override

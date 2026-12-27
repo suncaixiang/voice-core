@@ -53,12 +53,12 @@ class AccountCancellationService {
     }
 
     /** 与关注写入保持相同的加锁顺序和有限重试次数。 */
-    void cancel(String userId) {
+    void cancel(String userId, AccountType expectedType) {
         for (int attempt = 0; attempt < 3; attempt++) {
             // 事务外预取范围，避免候选查询被事务内的 MyBatis 一级缓存复用。
             List<String> ids = relations.affectedUsers(userId);
             try {
-                transactions.executeWithoutResult(tx -> cancelLocked(userId, ids));
+                transactions.executeWithoutResult(tx -> cancelLocked(userId, expectedType, ids));
                 return;
             } catch (PessimisticLockingFailureException ex) {
                 if (attempt == 2) {
@@ -68,8 +68,8 @@ class AccountCancellationService {
         }
     }
 
-    /** 已注销账号直接结束，只有首次状态变更才允许清理关系、记录流水。 */
-    private void cancelLocked(String userId, List<String> ids) {
+    /** 关联账号按用户号有序分批加锁，返回本人的最新类型。 */
+    private AccountType lockAccounts(String userId, List<String> ids) {
         AccountType type = null;
         for (int start = 0; start < ids.size(); start += 200) {
             var batch = ids.subList(start, Math.min(start + 200, ids.size()));
@@ -78,6 +78,16 @@ class AccountCancellationService {
                     type = AccountType.valueOf(row.getAccountType());
                 }
             }
+        }
+        return type;
+    }
+
+    /** 已注销账号直接结束，只有首次状态变更才允许清理关系、记录流水。 */
+    private void cancelLocked(String userId, AccountType expectedType, List<String> ids) {
+        AccountType type = lockAccounts(userId, ids);
+        // 认证后等待账号行锁期间可能已经转正，旧游客请求不得删除正式账号及新绑定。
+        if (type != null && type != expectedType) {
+            throw new BizException(ErrorCode.CONFLICT);
         }
         if (type == null || accounts.cancel(userId, AppClock.now()) == 0) {
             return;

@@ -6,6 +6,7 @@ import com.voice.common.error.BizException;
 import com.voice.common.error.ErrorCode;
 import com.voice.user.dao.UserAccountMapper;
 import com.voice.user.dao.UserIdentityMapper;
+import com.voice.user.dao.UserLoginRecordMapper;
 import com.voice.user.dto.ClientStamp;
 import com.voice.user.dto.PlatformIdentityDTO;
 import com.voice.user.enums.LoginMethod;
@@ -24,7 +25,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.mybatis.spring.transaction.SpringManagedTransactionFactory;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.jdbc.support.JdbcTransactionManager;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
@@ -97,6 +100,8 @@ class AccountIdentityServiceImplTest {
         config.setMapUnderscoreToCamelCase(true);
         config.addMapper(UserAccountMapper.class);
         config.addMapper(UserIdentityMapper.class);
+        config.addMapper(UserLoginRecordMapper.class);
+        new ResourceDatabasePopulator(new ClassPathResource("sql/user-login-record.sql")).execute(pool);
         var session = new SqlSessionTemplate(new MybatisSqlSessionFactoryBuilder().build(config));
         var accounts = session.getMapper(UserAccountMapper.class);
         var identities = session.getMapper(UserIdentityMapper.class);
@@ -108,6 +113,7 @@ class AccountIdentityServiceImplTest {
         setField(accountService, "accounts", accounts);
         setField(accountService, "identities", identities);
         setField(accountService, "identityBindings", support);
+        setField(login, "loginRecords", session.getMapper(UserLoginRecordMapper.class));
         setField(login, "accounts", accountService);
         setField(login, "bindings", support);
         setField(login, "userTransactionManager", manager);
@@ -146,9 +152,28 @@ class AccountIdentityServiceImplTest {
             assertTrue(TransactionSynchronizationManager.isActualTransactionActive());
             return new LoginSessions.Issued("access", "refresh", 60, 120, 1L, FIRST, "active");
         });
+        assertFalse(login.hasThirdPartyLogin("device"));
         for (var method : LoginMethod.PROVIDERS) {
             assertEquals(FIRST, signIn(method, "A"));
+            assertTrue(login.hasThirdPartyLogin("device"));
         }
+        // 同一设备每次登录都追加，记录实际使用的平台，不能沿用注册时的 Google。
+        assertEquals(LoginMethod.PROVIDERS.stream().map(Enum::name).toList(), sql.queryForList(
+                "SELECT login_method FROM user_login_record WHERE user_id=? AND device_id='device'"
+                        + " AND device_model IS NULL AND os_version IS NULL ORDER BY id", String.class, FIRST));
+        assertEquals(FIRST, signIn(GOOGLE, "A"));
+        assertEquals(4, sql.queryForObject("SELECT COUNT(*) FROM user_login_record", Integer.class));
+        assertFalse(login.hasThirdPartyLogin("DEVICE"));
+        assertFalse(login.hasThirdPartyLogin("second-device"));
+        login.login(new LoginCommand("APPLE", "A"),
+                new ClientStamp("second-device", "1", "IOS", "en", "iPhone 15", "18.2"), "127.0.0.1");
+        assertEquals("APPLE", sql.queryForObject("""
+                SELECT login_method FROM user_login_record WHERE user_id=? AND device_id='second-device'
+                  AND platform='IOS' AND app_version='1' AND client_language='en' AND login_ip='127.0.0.1'
+                  AND device_model='iPhone 15' AND os_version='18.2' AND created IS NOT NULL AND modified IS NOT NULL
+                """, String.class, FIRST));
+        assertTrue(login.hasThirdPartyLogin("second-device"));
+        assertTrue(login.hasThirdPartyLogin("device"));
         service.unbind(FIRST, "active", GOOGLE);
         service.unbind(FIRST, "active", GOOGLE);
         service.bind(SECOND, "active", GOOGLE, "A");
@@ -245,6 +270,15 @@ class AccountIdentityServiceImplTest {
         });
         expect(ErrorCode.AUTH_FAILED, () -> signIn(GOOGLE, "A"));
         verify(sessions, never()).issue(any(), any());
+    }
+
+    /** 正式会话签发失败时，登录记录和登录时间不能单独提交。 */
+    @Test
+    void failedSignInDoesNotWriteLoginRecord() {
+        when(sessions.issue(eq(FIRST), any())).thenThrow(new BizException(ErrorCode.AUTH_SERVICE_UNAVAILABLE));
+        expect(ErrorCode.AUTH_SERVICE_UNAVAILABLE, () -> signIn(GOOGLE, "A"));
+        assertFalse(login.hasThirdPartyLogin("device"));
+        assertEquals(0, sql.queryForObject("SELECT COUNT(*) FROM user_account WHERE last_login_at IS NOT NULL", Integer.class));
     }
 
     /** 通过正常授权入口检验用户号，不依赖注册方式字段。 */

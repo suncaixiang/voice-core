@@ -22,8 +22,8 @@ def run(op, user='1', room='a', session='first', login='device', start='0', size
         'join': [room, user, login, session, 'MEMBER', start, request, proof, '30000', '300'],
         'confirm': [room, user, login, session, 'MEMBER', '90000'],
         'leave': [room, user, login, session],
-        'admin': [room, user, 'MEMBER'],
-        'invalidate-login': [user, login],
+        'admin': [room, user, 'MEMBER', 'ROOM_ADMIN_REMOVED'],
+        'leave-by-login-session': [user, login],
         'close': [room, size],
     }
     if op == 'expire':
@@ -60,7 +60,9 @@ try:
     assert redis('eval',load('info-changed'),'1',base,'test','c','{"announcement":null}') == '-1'
     assert redis('get',base+'c:memberVersion') == '1'
     def kick():
-        return redis('eval',load('blacklist'),'1',base,'test','c','9','direct','ADMIN','first')
+        return redis('eval',load('blacklist'),'1',base,'test','c','9','direct','ADMIN','first','ROOM_BLACKLISTED')
+    # 对齐 RoomRoleCache.invalidateAdmins，角色变更在通知前已使名单游标失效。
+    redis('incr',base+'c:memberVersion')
     task = kick()
     assert task.startswith('revoke:c:')
     assert kick() == ''
@@ -146,7 +148,8 @@ try:
         run('join', u)
         run('confirm', u)
     redis('srem', base+'a:admins','2')
-    assert run('admin','2') == 'ok'
+    # 成员仍在且没有订阅者时，角色通知需要补发。
+    assert run('admin','2') == 'busy'
     redis('sadd', base+'a:admins','2')
     # 会话查询、身份校验、成员优先排序和分页由 RoomMemberStoreTest 通过 Redisson 验证。
     assert redis('hlen',base+'a:members') == '5'
@@ -159,9 +162,9 @@ try:
     run('leave', room='b', session='next')
     assert run('confirm', room='b', login='new', session='other')['onlineCount'] == 1
     # 旧登录清理迟到时，新设备仍能使用已确认会话。
-    run('invalidate-login')
+    run('leave-by-login-session')
     assert redis('hget',base+'user:1','login') == 'new'
-    run('invalidate-login', login='new')
+    run('leave-by-login-session', login='new')
     assert redis('exists',base+'user:1') == '0'
     run('leave','2')
     run('leave','2')
@@ -186,7 +189,7 @@ try:
     login = redis('hget',base+'user:'+remaining,'login')
     deadline = redis('zscore',base+'heartbeat',remaining)
     assert deadline and login
-    redis('eval',beat.read_text(),'1',base,remaining,login,'120000','a')
+    assert redis('eval',beat.read_text(),'1',base,remaining,login,'120000','a') == '0'
     assert redis('zscore',base+'heartbeat',remaining) == deadline
     assert redis('zscore',base+'online','a') == ''
     run('join',remaining,room='b',session='moved')

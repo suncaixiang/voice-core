@@ -73,7 +73,15 @@ APP 登录使用不透明的 Access Token 和 Refresh Token。Redis 里只保存
 
 `expiresIn` 是 Access Token 剩余秒数。`refreshExpiresIn` 是会话剩余秒数。`expireAt` 是会话到期的 Unix 毫秒。登录和刷新响应都带 `Cache-Control: no-store`。
 
-第三方授权验证继续复用 `IdentityTokenManager`，游客、设备号、年龄和注册名额规则不变。
+第三方授权验证继续复用 `IdentityTokenManager`，年龄和注册名额规则不变。
+
+### 三方登录记录
+
+上线前在 voice 库执行 [user-login-record.sql](user-login-record.sql)。`POST /app/auth/guest/check` 仅根据 `X-Device-Id` 返回 `hasThirdPartyLogin`，由客户端决定是否展示游客入口。游客登录不查询或写入该表。
+
+每次 Google、Facebook、Apple 登录成功（含首次注册登录）或游客转正成功，均在对应事务中向 `user_login_record` 追加一条记录。记录本次实际授权平台、用户号、设备号、客户端平台、App 版本、机型、系统版本、语言、登录 IP 和时间。机型与系统版本可为空。失败回滚，游客登录、刷新凭证和绑定平台均不新增记录。
+
+设备号区分大小写。同一设备多次登录保留每次记录，按设备号查询时命中任一条即返回 `true`。退出、解绑或注销不清除历史。只记录上线后的授权，不从注册信息或临时会话回填。
 
 ### 第三方账号关联
 
@@ -87,7 +95,9 @@ APP 登录使用不透明的 Access Token 和 Refresh Token。Redis 里只保存
 
 `GUEST` 有独立账号和登录会话，可持业务凭证浏览和收听 RTC。正式账号专属操作按 `accountType` 判断。具体接口见[游客权限对接](../../voice-app/voice-app-web/docs/guest-permissions.md)。
 
-只有正式账号注册时写入 IM 待注册记录。签发 Chat 凭证先校验当前账号类型，私聊还要在补注册任一方之前校验双方均为正常正式账号。`profiles` 沿用原资料查询规则，不按类型筛选，也不触发注册。
+游客通过 [POST /app/auth/upgrade](../../voice-app/voice-app-web/docs/guest-upgrade.md) 转正。验签、归属检查和名额预检完成后，按原注册设备取得游客锁，事务内锁定账号并复核登录。房间服务按用户号和登录编号同步清理待确认或已确认会话，再更新原账号、绑定平台和登记 IM 待办。转正不会重新签发凭证、刷新最近登录时间或清理全局在线连接。后续请求使用数据库中的新身份。
+
+退房成功后若数据库事务失败，账号改动回滚，房间保持退出。旧游客的进房申请在落 Redis 前锁定同一账号并复核类型，迟到的确认不能恢复已清理的房间。只有正式账号注册或游客转正时写入 IM 待注册记录，转正时将原有的 `SKIPPED_GUEST` 恢复为 `PENDING`。签发 Chat 凭证先校验当前账号类型，私聊还要在补注册任一方之前校验双方均为正常正式账号。`profiles` 沿用原资料查询规则，不按类型筛选，也不触发注册。
 
 补偿扫描 `user_im_account` 的 `PENDING`、`FAILED`、`DELETE_PENDING`。任务取得单用户 IM 锁后重读当前行。待注册或失败时通过 `UserAccountMapper.getByUserId` 读取业务账号，游客标记 `SKIPPED_GUEST`，已注销的正式账号转为待删除，其他正式账号继续注册。
 
@@ -109,7 +119,7 @@ Accept-Language: ar
 
 校验顺序：公开接口直接放行；没有 Authorization 返回 40102；格式不对或 Redis 里对不上返回 40103；会话已被注销返回 40105。当前 Token 和宽限期内的旧 Token 都能通过，而且必须还能找到对应会话。
 
-公开接口沿用原来的白名单：`/health`、`/auth/login`、`/auth/refresh` 和文档路径。
+公开接口沿用原来的白名单：`/health`、`/auth/login`、`/auth/refresh`、`POST /auth/guest/check` 和文档路径。
 
 ## 滑动续期
 

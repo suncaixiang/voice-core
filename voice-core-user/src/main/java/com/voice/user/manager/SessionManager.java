@@ -9,7 +9,7 @@ import org.redisson.api.RedissonClient;
 import org.springframework.stereotype.Component;
 
 /**
- * 游客注册锁。登录会话本身在 LoginSessions 里。
+ * 游客登录、转正与注销共用设备锁。登录会话本身在 LoginSessions 里。
  *
  * @author scx
  */
@@ -19,7 +19,7 @@ public class SessionManager {
     @Resource
     private RedissonClient redis;
 
-    /** 同设备从查游客到签发凭证均在锁内，争用时保留原有繁忙错误。 */
+    /** 同设备游客登录、转正和注销不能交错，争用时保留原有繁忙错误。 */
     public <T> T withGuestLock(String deviceId, Supplier<T> registration) {
         // 不等待其他注册请求，避免同一设备同时创建多个游客。
         return DistributedLockExecutor.tryExecute(redis, lockKey(deviceId), registration, () -> {

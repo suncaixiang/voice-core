@@ -12,11 +12,14 @@ import com.voice.user.dataobject.UserAccountDO;
  * @author scx
  */
 public interface LoginService {
+    /** 返回当前设备是否有三方登录或转正记录，供登录页决定是否展示游客入口。 */
+    boolean hasThirdPartyLogin(String deviceId);
+
     /**
      * 登录。没有可登录的账号时在这里注册。
      *
      * @param command 登录方式和身份令牌
-     * @param client 设备、版本、平台和语言，只作会话辅助信息
+     * @param client 设备号用于识别登录设备，版本、平台和语言用于会话信息
      * @param ip 客户端 IP
      * @return 新凭证和账号
      */

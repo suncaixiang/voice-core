@@ -1,6 +1,7 @@
 package com.voice.user.service.impl;
 
 import com.voice.user.bo.LoginResultBO;
+import com.voice.user.dao.UserLoginRecordMapper;
 import com.voice.user.dto.ClientStamp;
 import com.voice.user.model.command.LoginCommand;
 import com.voice.user.model.dto.RefreshResult;
@@ -45,6 +46,9 @@ public class LoginServiceImpl implements LoginService {
     private AccountService accounts;
     @Resource
     private IdentityTokenManager tokens;
+    /** 记录正式账号实际使用的登录平台和设备。 */
+    @Resource
+    private UserLoginRecordMapper loginRecords;
     /** 与绑定、解绑共用的正式账号行锁。 */
     @Resource
     private AccountIdentitySupport bindings;
@@ -70,11 +74,17 @@ public class LoginServiceImpl implements LoginService {
     @Resource
     private ImAccountService imAccounts;
 
+    /** 登录页只查询三方登录记录，无需查询账号、绑定或会话。 */
+    @Override
+    public boolean hasThirdPartyLogin(String deviceId) {
+        return loginRecords.hasThirdPartyLogin(deviceId);
+    }
+
     /**
      * 登录。没有可登录的账号时在这里注册。
      *
      * @param command 登录方式和身份令牌
-     * @param client 设备、版本、平台和语言，只作会话辅助信息
+     * @param client 设备号用于识别登录设备，版本、平台和语言用于会话信息
      * @param ip 客户端 IP
      * @return 新凭证和账号
      */
@@ -108,9 +118,12 @@ public class LoginServiceImpl implements LoginService {
             if (original != null) {
                 accounts.rememberProviderEmail(identity.id(), profile.email());
             }
+            // 账号可绑定多个平台，只记录本次实际验签通过的方式，签发失败时随事务回滚。
+            accounts.markLastLoginAt(identity.userId());
+            loginRecords.recordLogin(identity.userId(), loginMethod, stamp, ip);
             return issueRegular(identity.userId(), stamp);
         });
-        // 事务没有返回有效凭证时，不更新登录时间或清理此前的在线状态。
+        // 事务未返回凭证时不能继续清理此前的在线状态。
         if (issued == null) {
             throw new BizException(ErrorCode.BUSY);
         }
@@ -146,7 +159,7 @@ public class LoginServiceImpl implements LoginService {
         }
     }
 
-    /** 在绑定校验通过且账号锁仍有效时替换登录，提交失败只撤销本次签发。 */
+    /** 身份及登录记录写入后再签发凭证，提交失败时撤销本次签发。 */
     private LoginSessions.Issued issueRegular(String userId, ClientStamp stamp) {
         var issued = loginSessions.issue(userId, stamp);
         // Redis 不参与数据库回滚，不能让提交异常的登录继续持有会话。
@@ -196,15 +209,33 @@ public class LoginServiceImpl implements LoginService {
      */
     @Override
     public void cancel(UserAccountDO account) {
-        // 先废掉凭证。会话注销失败时账号保持原状，客户端可以重试。
-        loginSessions.revoke(account.getUserId());
-        presence.invalidateByLogout(account.getUserId());
-        accounts.cancel(account.getUserId());
-        revokeConcurrentLogin(account.getUserId());
-        // 游客没有 IM 账号，注销业务账号即可。
-        if (AccountType.REGULAR.matches(account.getAccountType())) {
-            imAccounts.removeQuietly(account.getUserId());
+        String userId = account.getUserId();
+        if (AccountType.GUEST.matches(account.getAccountType())) {
+            // 游客转正保留原凭证，迟到的注销请求在撤销凭证前也必须与转正互斥。
+            var guest = accounts.getByUserId(userId);
+            if (guest == null || !AccountType.GUEST.matches(guest.getAccountType())) {
+                throw new BizException(ErrorCode.CONFLICT);
+            }
+            sessions.withGuestLock(guest.getRegisterDeviceId(), () -> {
+                var current = accounts.getActiveGuest(guest.getRegisterDeviceId());
+                if (current == null || !userId.equals(current.getUserId())) {
+                    throw new BizException(ErrorCode.CONFLICT);
+                }
+                cancelAccount(userId, AccountType.GUEST);
+                return null;
+            });
+            return;
         }
+        cancelAccount(userId, AccountType.REGULAR);
+        imAccounts.removeQuietly(userId);
+    }
+
+    /** 先废掉凭证，撤销失败时保留账号供客户端重试。 */
+    private void cancelAccount(String userId, AccountType type) {
+        loginSessions.revoke(userId);
+        presence.invalidateByLogout(userId);
+        accounts.cancel(userId, type);
+        revokeConcurrentLogin(userId);
     }
 
     /** 注销已提交，补撤销期间 Redis 故障不能阻断 IM 删除或向客户端误报注销失败。 */
@@ -231,19 +262,21 @@ public class LoginServiceImpl implements LoginService {
             if (account == null) {
                 account = accounts.saveGuest(client.deviceId(), ip);
             }
-            return finishLogin(account, loginSessions.issue(account.getUserId(), client), ip);
+            var issued = loginSessions.issue(account.getUserId(), client);
+            try {
+                // 游客只更新最近登录时间，不写三方登录记录。
+                accounts.markLastLoginAt(account.getUserId());
+            } catch (RuntimeException ex) {
+                // 只撤销本次未能完成的登录，不影响更晚的设备。
+                loginSessions.revokeCurrent(account.getUserId(), issued.sessionId());
+                throw ex;
+            }
+            return finishLogin(account, issued, ip);
         });
     }
 
     /** 数据库锁释放后再处理在线状态、声网和国家预填，避免外部请求阻塞身份变更。 */
     private LoginResultBO finishLogin(UserAccountDO account, LoginSessions.Issued issued, String ip) {
-        try {
-            accounts.markLastLoginAt(account.getUserId());
-        } catch (RuntimeException ex) {
-            // 只撤销本次未能完成的登录，不影响更晚的设备。
-            loginSessions.revokeCurrent(account.getUserId(), issued.sessionId());
-            throw ex;
-        }
         presence.invalidateByReplace(account.getUserId(), issued.sessionId());
         kickIm(account, issued.sessionId());
         return new LoginResultBO(issued.accessToken(), issued.refreshToken(), issued.expiresIn(), issued.refreshExpiresIn(), issued.sessionExpiresAt(), account, suggestedCountry(ip));
@@ -306,7 +339,8 @@ public class LoginServiceImpl implements LoginService {
         if (deviceId == null || deviceId.isBlank() || deviceId.strip().length() > 128) {
             throw new BizException(ErrorCode.BAD_REQUEST, "设备号不正确");
         }
-        return new ClientStamp(deviceId.strip(), client.appVersion(), client.platform(), client.language());
+        return new ClientStamp(deviceId.strip(), client.appVersion(), client.platform(), client.language(),
+                client.deviceModel(), client.osVersion());
     }
 
 }

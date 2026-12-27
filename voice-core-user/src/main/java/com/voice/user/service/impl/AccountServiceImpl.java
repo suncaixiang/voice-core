@@ -4,6 +4,7 @@ import com.voice.common.error.BizException;
 import com.voice.common.error.ErrorCode;
 import com.voice.common.text.AppClock;
 import com.voice.user.enums.AccountStatus;
+import com.voice.user.enums.AccountType;
 import com.voice.user.dao.UserAccountMapper;
 import com.voice.user.dao.UserIdentityMapper;
 import com.voice.user.dataobject.UserAccountDO;
@@ -180,8 +181,8 @@ public class AccountServiceImpl implements AccountService {
 
     /** 由注销服务负责锁定账号、关联业务和冲突重试。 */
     @Override
-    public void cancel(String userId) {
-        cancellation.cancel(userId);
+    public void cancel(String userId, AccountType expectedType) {
+        cancellation.cancel(userId, expectedType);
     }
 
     @Override

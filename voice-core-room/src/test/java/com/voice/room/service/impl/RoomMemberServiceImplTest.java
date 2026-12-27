@@ -429,6 +429,32 @@ class RoomMemberServiceImplTest {
         return new RoomSessionCommand("1234567", userId, "login", "room-session", "REGULAR", "NORMAL");
     }
 
+    /** 进房请求已通过鉴权但等待账号行锁期间完成了转正，旧游客不能重新申请。 */
+    @Test
+    void guestCannotReenterAfterUpgrade() {
+        var guest = new RoomSessionCommand("1234567", "30000000", "old", null, "GUEST", "NORMAL");
+        var logins = mock(com.voice.user.manager.LoginSessions.class);
+        var manager = mock(org.springframework.transaction.PlatformTransactionManager.class);
+        ReflectionTestUtils.setField(sessions, "rtc", mock(RoomRtc.class));
+        ReflectionTestUtils.setField(sessions, "userTransactionManager", manager);
+        ReflectionTestUtils.setField(sessions, "accounts", accounts);
+        ReflectionTestUtils.setField(sessions, "loginSessions", logins);
+        var current = new UserAccountDO();
+        current.setAccountType("REGULAR");
+        current.setStatus("NORMAL");
+        when(accounts.lockRelationAccount(guest.userId())).thenReturn(current);
+        assertEquals(ErrorCode.ROOM_PERMISSION_DENIED, assertThrows(BizException.class,
+                () -> sessions.join(guest, null)).errorCode());
+        current.setAccountType("GUEST");
+        assertEquals(ErrorCode.SESSION_REVOKED, assertThrows(BizException.class,
+                () -> sessions.join(guest, null)).errorCode());
+        verify(sessionStore, never()).join(any(), any(), any(), any(), any(), any());
+        // 正常游客仍可按原流程申请。
+        when(logins.matchesCurrent(guest.userId(), "old")).thenReturn(true);
+        sessions.join(guest, null);
+        verify(sessionStore).join(any(), any(), any(), any(), any(), any());
+    }
+
     @Test
     void staleRenewalCannotCreateAnotherSession() {
         when(sessionStore.currentRoomNo("10000000", "login")).thenReturn("7654321");

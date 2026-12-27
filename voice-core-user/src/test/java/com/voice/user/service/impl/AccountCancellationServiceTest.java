@@ -2,6 +2,9 @@ package com.voice.user.service.impl;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder;
+import com.voice.common.error.BizException;
+import com.voice.common.error.ErrorCode;
+import com.voice.user.enums.AccountType;
 import com.voice.user.dao.UserAccountMapper;
 import com.voice.user.dao.UserFollowMapper;
 import com.voice.user.dao.UserFollowRecordMapper;
@@ -102,7 +105,7 @@ class AccountCancellationServiceTest {
         try (var executor = Executors.newFixedThreadPool(2)) {
             var tasks = java.util.stream.IntStream.range(0, 2).mapToObj(index -> executor.submit(() -> {
                 start.await(5, TimeUnit.SECONDS);
-                service.cancel("10000001");
+                service.cancel("10000001", AccountType.REGULAR);
                 return null;
             })).toList();
             for (var task : tasks) {
@@ -130,7 +133,7 @@ class AccountCancellationServiceTest {
             sql.update("INSERT INTO user_follow VALUES (?, '10000001')", id);
         }
         sql.update("INSERT INTO user_follow VALUES ('20000201','10000002')");
-        service.cancel("10000001");
+        service.cancel("10000001", AccountType.REGULAR);
         assertEquals(205, count("SELECT COUNT(*) FROM user_statistics"));
         assertEquals(205, count("SELECT COUNT(*) FROM user_follow_record WHERE record_type='UNFOLLOW'"));
         assertEquals(202, count("SELECT COUNT(*) FROM user_statistics WHERE following_count=0 AND follower_count=0 AND friend_count=0"));
@@ -144,7 +147,7 @@ class AccountCancellationServiceTest {
     @Test
     void roomFailureRollsBackEverything() {
         doThrow(new IllegalStateException()).when(events).publishEvent(new AccountCancelledEvent("10000001"));
-        assertThrows(IllegalStateException.class, () -> service.cancel("10000001"));
+        assertThrows(IllegalStateException.class, () -> service.cancel("10000001", AccountType.REGULAR));
         assertEquals(4, count("SELECT COUNT(*) FROM user_account WHERE status='NORMAL'"));
         assertEquals(1, count("SELECT COUNT(*) FROM user_im_account WHERE register_status='REGISTERED'"));
         assertEquals(4, count("SELECT COUNT(*) FROM user_identity"));
@@ -154,11 +157,20 @@ class AccountCancellationServiceTest {
         assertEquals(99, count("SELECT friend_count FROM user_statistics WHERE user_id='10000001'"));
     }
 
+    /** 游客发起注销后账号先完成了转正，锁内仍要保护正式账号及其绑定。 */
+    @Test
+    void staleGuestCannotCancelUpgradedAccount() {
+        var error = assertThrows(BizException.class, () -> service.cancel("10000001", AccountType.GUEST));
+        assertEquals(ErrorCode.CONFLICT, error.errorCode());
+        assertEquals(1, count("SELECT COUNT(*) FROM user_account WHERE user_id='10000001' AND status='NORMAL'"));
+        assertEquals(1, count("SELECT COUNT(*) FROM user_identity WHERE user_id='10000001'"));
+    }
+
     /** 游客无关系也可注销，且不创建 IM 待办。 */
     @Test
     void guestWithoutRelationsDoesNotScheduleImRemoval() {
         sql.update("INSERT INTO user_account VALUES ('10000005', 'GUEST', 'NORMAL', NULL)");
-        service.cancel("10000005");
+        service.cancel("10000005", AccountType.GUEST);
         assertEquals(0, count("SELECT COUNT(*) FROM user_im_account WHERE user_id='10000005'"));
         assertEquals(0, count("SELECT friend_count FROM user_statistics WHERE user_id='10000005'"));
         assertEquals(6, count("SELECT COUNT(*) FROM user_follow"));

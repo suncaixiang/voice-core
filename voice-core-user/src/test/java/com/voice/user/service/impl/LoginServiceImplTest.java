@@ -3,6 +3,7 @@ package com.voice.user.service.impl;
 import com.voice.common.error.BizException;
 import com.voice.common.error.ErrorCode;
 import com.voice.config.service.CountryService;
+import com.voice.user.dao.UserLoginRecordMapper;
 import com.voice.user.dataobject.UserAccountDO;
 import com.voice.user.dto.ClientStamp;
 import com.voice.user.dto.PlatformIdentityDTO;
@@ -51,6 +52,8 @@ class LoginServiceImplTest {
     private final CountryLookup countries = mock(CountryLookup.class);
     private final CountryService countryCatalog = mock(CountryService.class);
     private final ImAccountService imAccounts = mock(ImAccountService.class);
+    /** 观察设备是否记录过正式登录。 */
+    private final UserLoginRecordMapper loginRecords = mock(UserLoginRecordMapper.class);
     private final LoginServiceImpl logins = new LoginServiceImpl();
 
     @BeforeEach
@@ -62,6 +65,7 @@ class LoginServiceImplTest {
         ReflectionTestUtils.setField(logins, "tokens", tokens);
         ReflectionTestUtils.setField(logins, "avatars", mock(PlatformAvatarImporter.class));
         ReflectionTestUtils.setField(logins, "accounts", accounts);
+        ReflectionTestUtils.setField(logins, "loginRecords", loginRecords);
         ReflectionTestUtils.setField(logins, "loginSessions", loginSessions);
         ReflectionTestUtils.setField(logins, "sessions", sessions);
         ReflectionTestUtils.setField(logins, "presence", presence);
@@ -72,6 +76,8 @@ class LoginServiceImplTest {
                 ((java.util.function.Supplier<?>) invocation.getArgument(1)).get());
         var guest = account();
         guest.setAccountType(AccountType.GUEST.name());
+        guest.setRegisterDeviceId("device-1");
+        when(accounts.getByUserId("37261948")).thenReturn(guest);
         when(accounts.getActiveGuest("device-1")).thenReturn(guest);
         when(loginSessions.issue(eq("37261948"), any())).thenReturn(
                 new LoginSessions.Issued("access", "refresh", 1800, 2592000, 1L, "37261948", "sid"));
@@ -100,6 +106,16 @@ class LoginServiceImplTest {
         verify(imAccounts).enqueue(regular.userId());
     }
 
+    /** 注销已查到游客，但取得设备锁时转正先完成，保留原登录凭证。 */
+    @Test
+    void staleGuestCancellationDoesNotRevokeUpgradedSession() {
+        var guest = accounts.getActiveGuest("device-1");
+        when(accounts.getActiveGuest("device-1")).thenReturn(null);
+        assertEquals(ErrorCode.CONFLICT, assertThrows(BizException.class, () -> logins.cancel(guest)).errorCode());
+        verify(loginSessions, never()).revoke(any());
+        verify(accounts, never()).cancel(any(), any());
+    }
+
     /** 游客登录仍替换在线会话，退出和注销也不调用 IM。 */
     @Test
     void guestLifecycleSkipsIm() {
@@ -109,7 +125,8 @@ class LoginServiceImplTest {
         when(loginSessions.revokeCurrent("37261948", "sid")).thenReturn(true);
         logins.logout(guest, "sid");
         logins.cancel(guest);
-        verify(accounts).cancel("37261948");
+        verify(accounts).cancel("37261948", AccountType.GUEST);
+        org.mockito.Mockito.verifyNoInteractions(loginRecords);
         org.mockito.Mockito.verifyNoInteractions(imAccounts);
     }
 
@@ -124,6 +141,8 @@ class LoginServiceImplTest {
         doThrow(new RuntimeException("agora")).when(imAccounts).disconnectQuietly("37261948");
         assertDoesNotThrow(() -> logins.login(new LoginCommand("GOOGLE", "identity"),
                 new ClientStamp("device-1", "1.0.0", "IOS", "en"), "1.1.1.1"));
+        verify(loginRecords).recordLogin("37261948", LoginMethod.GOOGLE,
+                new ClientStamp("device-1", "1.0.0", "IOS", "en"), "1.1.1.1");
         verify(imAccounts).disconnectQuietly("37261948");
         verify(presence).invalidateByReplace("37261948", "sid");
     }
@@ -168,7 +187,7 @@ class LoginServiceImplTest {
     void cancelRemovesImUser() {
         UserAccountDO account = account();
         logins.cancel(account);
-        verify(accounts).cancel(account.getUserId());
+        verify(accounts).cancel(account.getUserId(), AccountType.REGULAR);
         verify(imAccounts).removeQuietly("37261948");
     }
 
@@ -186,8 +205,22 @@ class LoginServiceImplTest {
     void cancellationRemainsSuccessfulIfFinalSessionCheckFails() {
         when(loginSessions.matchesCurrent("37261948", null)).thenThrow(new IllegalStateException());
         assertDoesNotThrow(() -> logins.cancel(account()));
-        verify(accounts).cancel("37261948");
+        verify(accounts).cancel("37261948", AccountType.REGULAR);
         verify(imAccounts).removeQuietly("37261948");
+    }
+
+    /** 三方登录记录只影响前端展示，服务端仍能正常复用游客或创建新游客。 */
+    @Test
+    void guestLoginIgnoresThirdPartyHistory() {
+        when(loginRecords.hasThirdPartyLogin("device-1")).thenReturn(true);
+        var client = new ClientStamp("device-1", "1", "IOS", "en");
+        var command = new LoginCommand("GUEST", null);
+        var guest = accounts.getActiveGuest("device-1");
+        assertEquals(guest, logins.login(command, client, "1.1.1.1").account());
+        when(accounts.getActiveGuest("device-1")).thenReturn(null);
+        when(accounts.saveGuest("device-1", "1.1.1.1")).thenReturn(guest);
+        assertEquals(guest, logins.login(command, client, "1.1.1.1").account());
+        org.mockito.Mockito.verifyNoInteractions(loginRecords);
     }
 
     /** 迟到签发被数据库注销状态拒绝时只撤销本次登录。 */

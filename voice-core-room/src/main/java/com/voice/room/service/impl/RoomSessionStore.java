@@ -146,10 +146,18 @@ class RoomSessionStore {
     @EventListener
     public void onLoginInvalidated(LoginSessions.Invalidated event) {
         try {
-            // 用户可能已经换房，原登录编号由脚本原子比对。
-            RoomScripts.run(redis, RoomMemberOp.INVALIDATE_LOGIN, channel(), event.userId(), event.sessionId());
+            leaveByLoginSession(event.userId(), event.sessionId());
         } catch (RedisException | BizException ex) {
             LoggerFactory.getLogger(RoomSessionStore.class).warn("登录失效退房失败，等待心跳清理", ex);
+        }
+    }
+
+    /** 转正要求退房成功，清理失败只允许由登录失效监听器自行兜底。 */
+    void leaveByLoginSession(String userId, String loginSessionId) {
+        // 脚本同时检查原登录编号，不能先按已确认房间查询，否则会漏掉待确认申请。
+        String result = RoomScripts.run(redis, RoomMemberOp.LEAVE_BY_LOGIN_SESSION, channel(), userId, loginSessionId);
+        if (!RoomMemberReply.OK.matches(result)) {
+            throw new BizException(ErrorCode.ROOM_UNAVAILABLE);
         }
     }
 

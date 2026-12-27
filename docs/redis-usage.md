@@ -25,7 +25,7 @@
 
 | 键 | 类型 | 用途和生命周期 |
 |---|---|---|
-| `user:guest-lock:<deviceId>`（完整键） | RLock | 同一设备从查询游客到签发凭证互斥，未拿到锁返回繁忙 |
+| `user:guest-lock:<deviceId>`（完整键） | RLock | 同设备游客登录、转正与注销共用设备锁，未拿到锁返回繁忙 |
 | `user:<userId>` | String | 当前登录编号。新登录替换旧登录，默认会话期 30 天 |
 | `session:<sessionId>` | Hash | 账号、设备、平台、当前及上一枚访问令牌哈希、刷新令牌哈希、活跃和过期时间。按会话期续期 |
 | `access:<hash>` | String | 访问令牌映射到登录编号，默认 30 分钟。刷新后上一枚最多保留 120 秒，受原剩余时间限制 |
@@ -134,7 +134,7 @@
 
 - App 登录（4 个） [issue](../voice-core-user/src/main/resources/lua/login/issue.lua)、[refresh](../voice-core-user/src/main/resources/lua/login/refresh.lua)、[renew](../voice-core-user/src/main/resources/lua/login/renew.lua)、[revoke](../voice-core-user/src/main/resources/lua/login/revoke.lua)
 - 在线状态（5 个） [cleanup-expired](../voice-core-user/src/main/resources/lua/presence/cleanup-expired.lua)、[connect](../voice-core-user/src/main/resources/lua/presence/connect.lua)、[disconnect](../voice-core-user/src/main/resources/lua/presence/disconnect.lua)、[heartbeat](../voice-core-user/src/main/resources/lua/presence/heartbeat.lua)、[invalidate](../voice-core-user/src/main/resources/lua/presence/invalidate.lua)
-- 房间会话、成员、资料及撤权（12 个） [admin](../voice-core-room/src/main/resources/lua/room/admin.lua)、[blacklist](../voice-core-room/src/main/resources/lua/room/blacklist.lua)、[info-changed](../voice-core-room/src/main/resources/lua/room/info-changed.lua)、[close](../voice-core-room/src/main/resources/lua/room/close.lua)、[confirm](../voice-core-room/src/main/resources/lua/room/confirm.lua)、[expire](../voice-core-room/src/main/resources/lua/room/expire.lua)、[heartbeat](../voice-core-room/src/main/resources/lua/room/heartbeat.lua)、[invalidate-login](../voice-core-room/src/main/resources/lua/room/invalidate-login.lua)、[join](../voice-core-room/src/main/resources/lua/room/join.lua)、[leave](../voice-core-room/src/main/resources/lua/room/leave.lua)、[prune](../voice-core-room/src/main/resources/lua/room/prune.lua)、[rtc-claim](../voice-core-room/src/main/resources/lua/room/rtc-claim.lua)
+- 房间会话、成员、资料及撤权（12 个） [admin](../voice-core-room/src/main/resources/lua/room/admin.lua)、[blacklist](../voice-core-room/src/main/resources/lua/room/blacklist.lua)、[info-changed](../voice-core-room/src/main/resources/lua/room/info-changed.lua)、[close](../voice-core-room/src/main/resources/lua/room/close.lua)、[confirm](../voice-core-room/src/main/resources/lua/room/confirm.lua)、[expire](../voice-core-room/src/main/resources/lua/room/expire.lua)、[heartbeat](../voice-core-room/src/main/resources/lua/room/heartbeat.lua)、[leave-by-login-session](../voice-core-room/src/main/resources/lua/room/leave-by-login-session.lua)、[join](../voice-core-room/src/main/resources/lua/room/join.lua)、[leave](../voice-core-room/src/main/resources/lua/room/leave.lua)、[prune](../voice-core-room/src/main/resources/lua/room/prune.lua)、[rtc-claim](../voice-core-room/src/main/resources/lua/room/rtc-claim.lua)
 - 后台登录（3 个） [session-issue](../../voice-admin/voice-admin-service/src/main/resources/lua/admin/session-issue.lua)、[session-renew](../../voice-admin/voice-admin-service/src/main/resources/lua/admin/session-renew.lua)、[session-revoke](../../voice-admin/voice-admin-service/src/main/resources/lua/admin/session-revoke.lua)
 
 ## 7. 消息发布与订阅
@@ -151,7 +151,7 @@
 
 | 键 | 入口 | 作用 |
 |---|---|---|
-| `user:guest-lock:<deviceId>` | [SessionManager](../voice-core-user/src/main/java/com/voice/user/manager/SessionManager.java) | 同设备游客创建互斥 |
+| `user:guest-lock:<deviceId>` | [SessionManager](../voice-core-user/src/main/java/com/voice/user/manager/SessionManager.java) | 同设备游客登录、转正和注销互斥 |
 | `voice:register:quota:device:<摘要>`、`voice:register:quota:ip:<摘要>` | [RegistrationQuota](../voice-core-user/src/main/java/com/voice/user/service/impl/RegistrationQuota.java) | 完善资料时先锁注册设备，再锁注册 IP。取得两把锁后才开启用户库事务，按最新正式账号数量判断名额，事务完成后逆序解锁。前缀沿用 `voice.jobs.prefix` |
 | `voice:im:register:user:<userId>` | [ImRegistration](../voice-core-user/src/main/java/com/voice/user/im/service/impl/ImRegistration.java) | 同一用户的即时注册与补偿互斥，补偿在锁内核对账号类型 |
 | `voice:im:register:lock`、`voice:im:register:cursor` | [ImAccountServiceImpl](../voice-core-user/src/main/java/com/voice/user/im/service/impl/ImAccountServiceImpl.java) | 多实例互斥扫描待注册、注册失败及待删除的 IM 账户，每批最多 100 条 |

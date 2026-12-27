@@ -14,8 +14,8 @@ public enum RoomMemberOp {
     CONFIRM("confirm"),
     /** 离开指定会话。 */
     LEAVE("leave"),
-    /** 登录失效后清理该登录的房间。 */
-    INVALIDATE_LOGIN("invalidate-login"),
+    /** 清理指定登录关联的房间及待确认申请。 */
+    LEAVE_BY_LOGIN_SESSION("leave-by-login-session"),
     /** 广播管理员身份变更。 */
     ADMIN("admin"),
     /** 解散后清会话。 */

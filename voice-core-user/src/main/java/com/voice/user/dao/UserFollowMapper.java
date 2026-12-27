@@ -19,6 +19,13 @@ import java.util.List;
  */
 @Mapper
 public interface UserFollowMapper extends BaseMapper<UserFollowDO> {
+    /** 三类名单都用 a 指代对方账号。分页前按字面量匹配，数字也可命中昵称，% 和 _ 不作通配符。 */
+    String PEER_KEYWORD = """
+            <if test="keyword != null">
+              AND (LOCATE(#{keyword}, a.user_id) > 0 OR LOCATE(#{keyword}, a.nickname) > 0)
+            </if>
+            """;
+
     /** 查询所有关联用户，互相关注仅计一次。 */
     @Select("""
             SELECT following_id FROM user_follow WHERE follower_id = #{userId}
@@ -89,6 +96,7 @@ public interface UserFollowMapper extends BaseMapper<UserFollowDO> {
      * 我关注的人，按关注时间倒序。排除已注销。
      *
      * @param userId  当前用户 8 位号
+     * @param keyword 对方用户号或昵称包含的关键词，未搜索时为空
      * @param created 游标时间。首页为空
      * @param id      游标主键。首页为空
      * @param limit   本页条数加 1
@@ -100,6 +108,7 @@ public interface UserFollowMapper extends BaseMapper<UserFollowDO> {
             FROM user_follow f
             INNER JOIN user_account a ON a.user_id = f.following_id AND a.status &lt;&gt; 'CANCELLED'
             WHERE f.follower_id = #{userId}
+            """ + PEER_KEYWORD + """
             <if test="created != null and id != null">
               AND (f.created &lt; #{created} OR (f.created = #{created} AND f.id &lt; #{id}))
             </if>
@@ -108,6 +117,7 @@ public interface UserFollowMapper extends BaseMapper<UserFollowDO> {
             </script>
             """)
     List<UserFollowDO> listFollowing(@Param("userId") String userId,
+                                     @Param("keyword") String keyword,
                                      @Param("created") LocalDateTime created,
                                      @Param("id") Long id,
                                      @Param("limit") int limit);
@@ -116,6 +126,7 @@ public interface UserFollowMapper extends BaseMapper<UserFollowDO> {
      * 关注我的人，按关注时间倒序。排除已注销。
      *
      * @param userId  当前用户 8 位号
+     * @param keyword 对方用户号或昵称包含的关键词，未搜索时为空
      * @param created 游标时间。首页为空
      * @param id      游标主键。首页为空
      * @param limit   本页条数加 1
@@ -127,6 +138,7 @@ public interface UserFollowMapper extends BaseMapper<UserFollowDO> {
             FROM user_follow f
             INNER JOIN user_account a ON a.user_id = f.follower_id AND a.status &lt;&gt; 'CANCELLED'
             WHERE f.following_id = #{userId}
+            """ + PEER_KEYWORD + """
             <if test="created != null and id != null">
               AND (f.created &lt; #{created} OR (f.created = #{created} AND f.id &lt; #{id}))
             </if>
@@ -135,6 +147,7 @@ public interface UserFollowMapper extends BaseMapper<UserFollowDO> {
             </script>
             """)
     List<UserFollowDO> listFollower(@Param("userId") String userId,
+                                    @Param("keyword") String keyword,
                                     @Param("created") LocalDateTime created,
                                     @Param("id") Long id,
                                     @Param("limit") int limit);
@@ -143,6 +156,7 @@ public interface UserFollowMapper extends BaseMapper<UserFollowDO> {
      * 互相关注的好友。按较晚的关注时间和稳定 id 倒序。排除已注销。
      *
      * @param userId  当前用户 8 位号
+     * @param keyword 对方用户号或昵称包含的关键词，未搜索时为空
      * @param created 游标时间。首页为空
      * @param id      游标稳定 id。首页为空
      * @param limit   本页条数加 1
@@ -160,6 +174,7 @@ public interface UserFollowMapper extends BaseMapper<UserFollowDO> {
              AND peer.following_id = mine.follower_id
             INNER JOIN user_account a ON a.user_id = mine.following_id AND a.status &lt;&gt; 'CANCELLED'
             WHERE mine.follower_id = #{userId}
+            """ + PEER_KEYWORD + """
             <if test="created != null and id != null">
               AND (GREATEST(mine.created, peer.created) &lt; #{created}
                    OR (GREATEST(mine.created, peer.created) = #{created}
@@ -170,6 +185,7 @@ public interface UserFollowMapper extends BaseMapper<UserFollowDO> {
             </script>
             """)
     List<UserFollowDO> listFriend(@Param("userId") String userId,
+                                  @Param("keyword") String keyword,
                                   @Param("created") LocalDateTime created,
                                   @Param("id") Long id,
                                   @Param("limit") int limit);

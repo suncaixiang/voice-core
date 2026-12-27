@@ -44,6 +44,17 @@ public interface UserAccountMapper extends BaseMapper<UserAccountDO> {
             """)
     UserAccountDO getActiveGuest(@Param("deviceId") String deviceId);
 
+    /** 转正只更新正式注册信息，保留游客的用户号、个人资料、审核结果和登录时间。 */
+    @Update("""
+            UPDATE user_account
+            SET account_type = 'REGULAR', status = 'INCOMPLETE', login_method = #{method},
+                register_device_id = #{deviceId}, register_ip = #{ip}, registered_at = #{registeredAt}
+            WHERE user_id = #{userId} AND account_type = 'GUEST' AND status = 'NORMAL'
+            """)
+    int upgradeGuest(@Param("userId") String userId, @Param("method") String method,
+                     @Param("deviceId") String deviceId, @Param("ip") String ip,
+                     @Param("registeredAt") LocalDateTime registeredAt);
+
     /**
      * 这台设备上占用注册名额的普通用户数量。游客、未完成资料和已注销不计入。
      *

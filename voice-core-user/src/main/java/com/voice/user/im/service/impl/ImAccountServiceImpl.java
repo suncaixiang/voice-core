@@ -74,7 +74,11 @@ public class ImAccountServiceImpl implements ImAccountService {
 
     @Override
     public void enqueue(String userId) {
-        registration.insertPending(userId);
+        var row = registration.insertPending(userId);
+        // 只有正式注册入口可以重新启用游客待办，普通补偿任务继续跳过终止状态。
+        if (row != null && ImRegisterStatus.SKIPPED_GUEST.matches(row.getRegisterStatus())) {
+            accounts.resumeGuestRegistration(userId);
+        }
         // 待注册记录已随业务提交，远端异常由定时任务再次处理。
         AfterCommit.run(() -> tasks.register(() -> registration.registerRemote(userId)));
     }

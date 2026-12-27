@@ -60,6 +60,45 @@ class RoomMemberStoreTest {
         assertEquals(3599, lock.hint().get("retryAfterSeconds"));
     }
 
+    /** 转正无需客户端提供房间号，待确认与已进房都退出，迟到的清理不能误退新登录。 */
+    @Test
+    @EnabledIfSystemProperty(named = "voice.test.redis.port", matches = "[0-9]+")
+    void upgradeLeavesOnlyTheOriginalLogin() {
+        var redis = localRedis();
+        try {
+            var store = store(redis);
+            var sessions = store.sessionStore;
+            String room = "0356123";
+            String id = "53100999";
+            var pending = new RoomSessionCommand(room, id, "original", "pending", "GUEST", "NORMAL");
+            allow(store, pending);
+            store.roleCache.cacheOwner(room, "53100998");
+            store.roleCache.cacheAdmins(room, List.of());
+            store.accessCache.cacheAccess(room, "OPEN");
+            sessions.join(room, pending, "pending", "99101", null);
+            sessions.leaveByLoginSession(id, "original");
+            assertEquals(ErrorCode.ROOM_SESSION_EXPIRED, assertThrows(BizException.class,
+                    () -> sessions.confirm(room, pending, "pending")).errorCode());
+            var member = new RoomSessionCommand(room, id, "next", "joined", "GUEST", "NORMAL");
+            sessions.join(room, member, "joined", "99102", null);
+            sessions.confirm(room, member, "joined");
+            sessions.leaveByLoginSession(id, "original");
+            assertTrue(store.snapshots.online(room, id));
+            sessions.leaveByLoginSession(id, "next");
+            sessions.leaveByLoginSession(id, "next");
+            assertFalse(sessions.heartbeat(room, id, "next"));
+            assertNull(sessions.currentRoomNo(id, "next"));
+            assertFalse(store.snapshots.online(room, id));
+            assertEquals(0, store.snapshots.previews(List.of(room)).getFirst().onlineCount());
+            // 两次申请分别撤权，重复退出不创建新的撤权待办。
+            var tasks = redis.<String>getScoredSortedSet(RoomRedisKeys.BASE + "heartbeat:revoke").readAll();
+            assertEquals(1, tasks.stream().filter(task -> task.startsWith("revoke:" + room + ":99101:")).count());
+            assertEquals(1, tasks.stream().filter(task -> task.startsWith("revoke:" + room + ":99102:")).count());
+        } finally {
+            redis.shutdown();
+        }
+    }
+
     /** 通过真实客户端核对字符串编码、成员索引和 Lua 返回协议。 */
     @Test
     @EnabledIfSystemProperty(named = "voice.test.redis.port", matches = "[0-9]+")

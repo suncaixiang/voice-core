@@ -71,12 +71,20 @@ public interface UserImAccountMapper extends BaseMapper<UserImAccountDO> {
             """)
     int markFailed(@Param("id") long id);
 
-    /** 只有待补偿记录才能标记游客跳过，避免覆盖已注册的结果。 */
+    /** 转正事务仅恢复游客跳过的记录，不改已注册或等待删除的账号。 */
+    @Update("""
+            UPDATE user_im_account SET register_status = 'PENDING'
+            WHERE user_id = #{userId} AND register_status = 'SKIPPED_GUEST'
+            """)
+    int resumeGuestRegistration(@Param("userId") String userId);
+
+    /** 扫描仍只读 IM 表。单条写入时复核该用户仍为游客，避免迟到的补偿任务覆盖转正结果。 */
     @Update("""
             UPDATE user_im_account
             SET register_status = 'SKIPPED_GUEST'
             WHERE id = #{id}
               AND register_status IN ('PENDING', 'FAILED')
+              AND EXISTS (SELECT 1 FROM user_account a WHERE a.user_id = user_im_account.user_id AND a.account_type = 'GUEST')
             """)
     int markGuestSkipped(@Param("id") long id);
 }

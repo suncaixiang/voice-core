@@ -1,5 +1,6 @@
 package com.voice.user.service;
 
+import com.voice.user.enums.AccountType;
 import com.voice.user.model.LoginAccount;
 import com.voice.user.enums.LoginMethod;
 import com.voice.user.enums.ProfileOutcome;
@@ -99,8 +100,8 @@ public interface AccountService {
     /** 更新指定资料列，仅在国家实际改变时返回需要同步到房间的国家代码。 */
     String updateProfile(String userId, CompleteProfileCommand command);
 
-    /** 注销账号并删除第三方绑定，同一平台号可以再注册。 */
-    void cancel(String userId);
+    /** 仅注销发起请求时的账号类型，防止转正前的旧请求注销新身份。 */
+    void cancel(String userId, AccountType expectedType);
 
     /** 本次认证通过后需要的身份及个人资料。 */
     LoginAccount loginAccount(String userId);

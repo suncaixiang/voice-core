@@ -108,6 +108,21 @@ class ImAccountServiceImplTest {
         verify(accounts).markRegistered(eq(1L), eq("uuid-1"), any());
     }
 
+    /** 转正重新启用游客的终止待办，远程注册仍在提交后执行。 */
+    @Test
+    void upgradeRequeuesSkippedGuest() {
+        var skipped = pending();
+        skipped.setRegisterStatus(ImRegisterStatus.SKIPPED_GUEST.name());
+        when(accounts.getByUserId("37261948")).thenReturn(skipped, pending());
+        when(users.getByUserId("37261948")).thenReturn(account(AccountStatus.INCOMPLETE));
+        when(chat.register("u37261948")).thenReturn(new AgoraChatUser("u9", "uuid-1", true));
+        service.enqueue("37261948");
+        verify(accounts).resumeGuestRegistration("37261948");
+        verify(chat, never()).register(any());
+        pending.remove().run();
+        verify(chat).register("u37261948");
+    }
+
     @Test
     void duplicateInsertUsesExistingRow() {
         when(users.getByUserId("37261948")).thenReturn(account(AccountStatus.NORMAL));

@@ -32,6 +32,9 @@ public interface RoomSessionService {
      */
     void leave(RoomSessionCommand command);
 
+    /** 按用户号和登录编号同步退房，覆盖待确认申请。无房间时直接完成，清理失败抛出异常。 */
+    void leaveByLoginSession(String userId, String loginSessionId);
+
     /**
      * 查询当前登录会话已确认的房间。没有则为空。
      */

@@ -146,7 +146,7 @@ public class UserRelationServiceImpl implements UserRelationService {
     /**
      * 本人关注名单。按关注时间倒序，带关注红点。排除已注销。
      *
-     * @param query 本人 8 位用户号、游标和条数
+     * @param query 本人 8 位用户号、可选关键词、游标和条数
      * @return 本页和关注红点
      */
     @Override
@@ -154,15 +154,15 @@ public class UserRelationServiceImpl implements UserRelationService {
         RedDotSnapshot snapshot = redDots.get(query.getUserId(), RedDotType.FOLLOWING);
         CursorCodec.Cursor cursor = CursorPages.decode(query.getCursor());
         int size = CursorPages.size(query.getSize());
-        List<UserFollowDO> rows = follows.listFollowing(query.getUserId(), CursorPages.time(cursor),
-                CursorPages.id(cursor), CursorPages.fetchSize(size));
+        List<UserFollowDO> rows = follows.listFollowing(query.getUserId(), query.getKeyword(),
+                CursorPages.time(cursor), CursorPages.id(cursor), CursorPages.fetchSize(size));
         return paged(query.getUserId(), rows, size, snapshot, UserFollowDO::getFollowingId);
     }
 
     /**
      * 本人粉丝名单。按关注时间倒序，带粉丝红点。排除已注销。
      *
-     * @param query 本人 8 位用户号、游标和条数
+     * @param query 本人 8 位用户号、可选关键词、游标和条数
      * @return 本页和粉丝红点
      */
     @Override
@@ -170,15 +170,15 @@ public class UserRelationServiceImpl implements UserRelationService {
         RedDotSnapshot snapshot = redDots.get(query.getUserId(), RedDotType.FOLLOWER);
         CursorCodec.Cursor cursor = CursorPages.decode(query.getCursor());
         int size = CursorPages.size(query.getSize());
-        List<UserFollowDO> rows = follows.listFollower(query.getUserId(), CursorPages.time(cursor),
-                CursorPages.id(cursor), CursorPages.fetchSize(size));
+        List<UserFollowDO> rows = follows.listFollower(query.getUserId(), query.getKeyword(),
+                CursorPages.time(cursor), CursorPages.id(cursor), CursorPages.fetchSize(size));
         return paged(query.getUserId(), rows, size, snapshot, UserFollowDO::getFollowerId);
     }
 
     /**
      * 互相关注的好友名单。按较晚的关注时间倒序，带好友红点。排除已注销。
      *
-     * @param query 本人 8 位用户号、游标和条数
+     * @param query 本人 8 位用户号、可选关键词、游标和条数
      * @return 本页和好友红点
      */
     @Override
@@ -186,8 +186,8 @@ public class UserRelationServiceImpl implements UserRelationService {
         RedDotSnapshot snapshot = redDots.get(query.getUserId(), RedDotType.FRIEND);
         CursorCodec.Cursor cursor = CursorPages.decode(query.getCursor());
         int size = CursorPages.size(query.getSize());
-        List<UserFollowDO> rows = follows.listFriend(query.getUserId(), CursorPages.time(cursor),
-                CursorPages.id(cursor), CursorPages.fetchSize(size));
+        List<UserFollowDO> rows = follows.listFriend(query.getUserId(), query.getKeyword(),
+                CursorPages.time(cursor), CursorPages.id(cursor), CursorPages.fetchSize(size));
         return paged(query.getUserId(), rows, size, snapshot, UserFollowDO::getFollowingId);
     }
 

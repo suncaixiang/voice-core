@@ -62,7 +62,7 @@ public interface UserRelationService {
     /**
      * 本人关注名单。
      *
-     * @param query 游标和条数
+     * @param query 本人用户号、可选关键词、游标和条数
      * @return 名单和关注红点快照
      */
     RelationListResult listFollowing(RelationListQuery query);
@@ -70,7 +70,7 @@ public interface UserRelationService {
     /**
      * 本人粉丝名单。
      *
-     * @param query 游标和条数
+     * @param query 本人用户号、可选关键词、游标和条数
      * @return 名单和粉丝红点快照
      */
     RelationListResult listFollower(RelationListQuery query);
@@ -78,7 +78,7 @@ public interface UserRelationService {
     /**
      * 本人好友名单。
      *
-     * @param query 游标和条数
+     * @param query 本人用户号、可选关键词、游标和条数
      * @return 名单和好友红点快照
      */
     RelationListResult listFriend(RelationListQuery query);
