@@ -20,6 +20,8 @@ import java.util.List;
 final class FeedbackRules {
     /** 每条反馈按图片、视频合计计数。 */
     private static final int MAX_FILES = 3;
+    /** 问题描述按可见字符计数的上限。 */
+    private static final int MAX_DESCRIPTION = 500;
 
     private FeedbackRules() {
     }
@@ -35,8 +37,9 @@ final class FeedbackRules {
     /** 描述按可见字符计数，反馈原文直接交运营查看。 */
     static UserFeedbackDO feedback(SubmitFeedbackCommand command) {
         String text = command == null ? null : Texts.blankToNull(command.getDescription());
-        if (text == null || Nicknames.graphemes(text) > 200) {
-            throw new BizException(ErrorCode.BAD_REQUEST, "问题描述必填且最多200个字符");
+        // 描述按字素计数，组合表情算一个可见字符。
+        if (text == null || Nicknames.graphemes(text) > MAX_DESCRIPTION) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "问题描述必填且最多500个字符");
         }
         // WhatsApp 保留前导零，不添加手机号长度、地区或区号要求。
         String number = command.getWhatsapp();

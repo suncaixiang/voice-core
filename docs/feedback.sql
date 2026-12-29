@@ -3,7 +3,7 @@ CREATE TABLE IF NOT EXISTS user_feedback (
   id              BIGINT      NOT NULL AUTO_INCREMENT COMMENT '反馈主键',
   user_id         CHAR(8)     NULL COMMENT '提交人用户号，未登录提交时为空',
   issue_type      VARCHAR(32) NOT NULL COMMENT '问题类型，见 FeedbackIssueType',
-  description     TEXT        NOT NULL COMMENT '问题描述，最多200个可见字符',
+  description     TEXT        NOT NULL COMMENT '问题描述，最多500个可见字符',
   whatsapp        TEXT        NULL COMMENT '选填的 WhatsApp 号码，纯数字，保留前导零',
   attachments     JSON        NULL COMMENT '反馈附件对象键数组，按提交顺序排列，图片视频合计最多3个',
   app_version     VARCHAR(32)  NULL COMMENT '反馈提交时的App版本号',

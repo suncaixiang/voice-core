@@ -18,6 +18,8 @@
 
 已有 `user_feedback` 表且 `user_id` 不允许为空时，发布前在业务库执行 [upgrade-feedback-anonymous.sql](upgrade-feedback-anonymous.sql)。新库的 [feedback.sql](feedback.sql) 已允许为空。已有反馈保留原提交人。
 
+已有反馈表且 `description` 注释仍为最多 200 个可见字符时，发布前执行 [upgrade-feedback-description.sql](upgrade-feedback-description.sql)。列类型保持 `TEXT`，提交校验改为最多 500 个可见字符。新库直接使用更新后的 [feedback.sql](feedback.sql)。
+
 已有库不要重跑全量 `media.sql`。新版无需资源编号和过期索引。旧版已有的可空列和索引可保留，应用不再读写编号。已提交反馈的附件列表保持不变。
 
 旧双表迁移需要 MySQL 8.0.14 或更高版本及表结构变更、存储过程权限。脚本校验归属、数量和顺序，保留对象键和上传时间，不移动或删除文件。成功后旧表改名为 `user_feedback_attachment_backup`。原有未提交的旧编号无法直接提交，新客户端重新上传并使用 `objectKeys`。

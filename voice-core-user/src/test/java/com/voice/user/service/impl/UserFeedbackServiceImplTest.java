@@ -129,7 +129,7 @@ class UserFeedbackServiceImplTest {
     @Test
     void acceptsTextOnlyAndPreservesLeadingZero() {
         var command = command();
-        command.setDescription("😀".repeat(200));
+        command.setDescription("😀".repeat(500));
         command.setWhatsapp("00012");
         service.submit(command);
         var saved = ArgumentCaptor.forClass(UserFeedbackDO.class);
@@ -152,7 +152,7 @@ class UserFeedbackServiceImplTest {
         command.setWhatsapp("");
         command.setDescription("  ");
         assertThrows(BizException.class, () -> service.submit(command));
-        command.setDescription("x".repeat(201));
+        command.setDescription("x".repeat(501));
         assertThrows(BizException.class, () -> service.submit(command));
         command.setDescription("test");
         command.setIssueType("OTHER");
