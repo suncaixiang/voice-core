@@ -6,6 +6,7 @@ import com.voice.user.model.AdminMomentCommentView;
 import com.voice.user.model.AdminMomentQuery;
 import com.voice.user.model.AdminMomentView;
 import com.voice.user.model.MomentCommentView;
+import com.voice.user.model.MomentLikeView;
 import com.voice.user.model.MomentQuery;
 import com.voice.user.model.MomentView;
 import com.voice.user.model.command.CreateMomentCommentCommand;
@@ -100,6 +101,9 @@ public interface MomentService {
      * @param userId 当前用户
      */
     void unlike(long id, String userId);
+
+    /** 查询已发布动态的点赞用户，最近点赞的排在前面。 */
+    PageResult<MomentLikeView> likes(long momentId, String cursor, Integer size);
 
     /**
      * 发表评论或回复。回复挂在一级评论下，不再嵌套。评论数只计一级。

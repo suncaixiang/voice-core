@@ -23,6 +23,8 @@ import org.apache.ibatis.mapping.Environment;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.mybatis.spring.transaction.SpringManagedTransactionFactory;
 import org.springframework.core.io.ClassPathResource;
@@ -233,6 +235,36 @@ class AccountIdentityServiceImplTest {
         race(() -> service.bind(FIRST, "active", FACEBOOK, "X"),
                 () -> service.bind(FIRST, "active", FACEBOOK, "Y"), ErrorCode.IDENTITY_ALREADY_BOUND);
         assertEquals(2, service.list(FIRST).stream().filter(IdentityBinding::bound).count());
+    }
+
+    /** 连续解绑三个平台，即使沿用首次查询的按钮状态，也只能成功解除前两个。 */
+    @ParameterizedTest
+    @EnumSource(value = LoginMethod.class, names = {"GOOGLE", "APPLE", "FACEBOOK"})
+    void lastProviderCannotBeRemoved(LoginMethod last) {
+        service.bind(FIRST, "active", FACEBOOK, "A");
+        service.bind(FIRST, "active", APPLE, "A");
+        var initial = service.list(FIRST);
+        assertTrue(initial.stream().allMatch(IdentityBinding::canUnbind));
+        for (var binding : initial) {
+            if (binding.method() != last) {
+                service.unbind(FIRST, "active", binding.method());
+                // 对已解除的平台重试仍成功，不影响剩下的绑定。
+                service.unbind(FIRST, "active", binding.method());
+            }
+        }
+        expect(ErrorCode.IDENTITY_LAST_REQUIRED, () -> service.unbind(FIRST, "active", last));
+        assertEquals(List.of(new IdentityBinding(last, true, false)),
+                service.list(FIRST).stream().filter(IdentityBinding::bound).toList());
+        assertEquals(FIRST, owner(last, "A"));
+    }
+
+    /** 游客不能登录正式账号，异常的游客记录不能让最后一个第三方平台变得可解绑。 */
+    @Test
+    void guestRowDoesNotProvideAnotherLoginMethod() {
+        sql.update("INSERT INTO user_identity(user_id,provider,provider_subject) VALUES (?,'GUEST','guest')", FIRST);
+        assertEquals(new IdentityBinding(GOOGLE, true, false), service.list(FIRST).getFirst());
+        expect(ErrorCode.IDENTITY_LAST_REQUIRED, () -> service.unbind(FIRST, "active", GOOGLE));
+        assertEquals(FIRST, owner(GOOGLE, "A"));
     }
 
     /** 两次解绑同时开始，也必须留下一个平台。 */

@@ -12,6 +12,7 @@ import com.voice.user.dataobject.UserMomentDO;
 import com.voice.user.dataobject.UserMomentImageDO;
 import com.voice.user.enums.UserRelationStatus;
 import com.voice.user.model.MomentCommentView;
+import com.voice.user.model.MomentLikeView;
 import com.voice.user.model.MomentView;
 import jakarta.annotation.Resource;
 import org.springframework.stereotype.Component;
@@ -101,6 +102,16 @@ public class MomentViewSupport {
         List<UserMomentDO> fetched = moments.listProfile(userId, userId.equals(viewerUserId), CursorPages.id(decoded),
                 CursorPages.fetchSize(pageSize));
         return momentPage(fetched, pageSize, viewerUserId, viewerStatus);
+    }
+
+    /** 点赞名单使用点赞记录主键翻页，同一秒内的多次点赞也有稳定顺序。 */
+    PageResult<MomentLikeView> pageLikes(long momentId, String cursor, Integer size) {
+        int pageSize = CursorPages.size(size);
+        Long id = CursorPages.id(CursorPages.decode(cursor));
+        var fetched = likes.listByMoment(momentId, id, CursorPages.fetchSize(pageSize));
+        // 多取的一条只用于判断是否还有下一页，不参与本页头像展示和游标生成。
+        var page = CursorPages.pageRows(fetched, pageSize);
+        return CursorPages.page(fetched.size(), pageSize, page, MomentLikeView::likedAt, MomentLikeView::id, page);
     }
 
     /**

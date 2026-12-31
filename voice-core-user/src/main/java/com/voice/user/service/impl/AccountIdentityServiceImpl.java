@@ -53,7 +53,7 @@ public class AccountIdentityServiceImpl implements AccountIdentityService {
         // 数据库顺序和绑定时间不影响客户端平台顺序。
         return LoginMethod.PROVIDERS.stream().map(method -> {
             boolean bound = methods.contains(method);
-            return new IdentityBinding(method, bound, bound && methods.size() > 1);
+            return new IdentityBinding(method, bound, bound && hasOtherProvider(methods, method));
         }).toList();
     }
 
@@ -102,11 +102,16 @@ public class AccountIdentityServiceImpl implements AccountIdentityService {
             if (!methods.contains(method)) {
                 return;
             }
-            if (methods.size() <= 1) {
+            if (!hasOtherProvider(methods, method)) {
                 throw new BizException(ErrorCode.IDENTITY_LAST_REQUIRED);
             }
             identities.deleteProvider(userId, method.name());
         });
+    }
+
+    /** 展示和锁内复核都要求另有可登录的第三方平台，游客记录或同平台重复行不能作为备用方式。 */
+    private static boolean hasOtherProvider(List<LoginMethod> methods, LoginMethod method) {
+        return LoginMethod.PROVIDERS.stream().anyMatch(other -> other != method && methods.contains(other));
     }
 
     /** 先取账号锁再复核会话，拒绝等待期间已退出或被顶替的旧请求。 */

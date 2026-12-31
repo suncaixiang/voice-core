@@ -18,6 +18,7 @@ import com.voice.user.model.AdminMomentCommentView;
 import com.voice.user.model.AdminMomentQuery;
 import com.voice.user.model.AdminMomentView;
 import com.voice.user.model.MomentCommentView;
+import com.voice.user.model.MomentLikeView;
 import com.voice.user.model.MomentQuery;
 import com.voice.user.model.MomentView;
 import com.voice.user.model.command.CreateMomentCommentCommand;
@@ -201,6 +202,15 @@ public class MomentServiceImpl implements MomentService {
     public void unlike(long id, String userId) {
         visibleMoment(id, null);
         likeWriter.unlike(id, userId);
+    }
+
+    /** 点赞名单只对已发布且作者仍可见的动态开放。 */
+    @Override
+    public PageResult<MomentLikeView> likes(long momentId, String cursor, Integer size) {
+        // 作者可预览的待审动态尚未开放互动，不能通过名单绕过动态可见性校验。
+        var moment = visibleMoment(momentId, null);
+        MomentChecks.author(accounts.getByUserId(moment.getUserId()));
+        return views.pageLikes(momentId, cursor, size);
     }
 
     /**

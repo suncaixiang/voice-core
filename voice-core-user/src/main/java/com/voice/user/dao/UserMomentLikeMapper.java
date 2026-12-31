@@ -2,6 +2,7 @@ package com.voice.user.dao;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.voice.user.dataobject.UserMomentLikeDO;
+import com.voice.user.model.MomentLikeView;
 import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
@@ -40,6 +41,20 @@ public interface UserMomentLikeMapper extends BaseMapper<UserMomentLikeDO> {
      */
     @Delete("DELETE FROM user_moment_like WHERE moment_id = #{momentId} AND user_id = #{userId}")
     int deleteByMomentAndUser(@Param("momentId") long momentId, @Param("userId") String userId);
+
+    /** 先排除缺失和已注销的点赞人，再按本动态的点赞主键倒序取一页及下一条。 */
+    @Select("""
+            <script>
+            SELECT l.id, l.user_id, a.nickname, a.avatar_key, l.created AS liked_at
+            FROM user_moment_like l
+            INNER JOIN user_account a ON a.user_id = l.user_id AND a.status &lt;&gt; 'CANCELLED'
+            WHERE l.moment_id = #{momentId}
+            <if test="id != null">AND l.id &lt; #{id}</if>
+            ORDER BY l.id DESC LIMIT #{limit}
+            </script>
+            """)
+    List<MomentLikeView> listByMoment(@Param("momentId") long momentId, @Param("id") Long id,
+                                      @Param("limit") int limit);
 
     /**
      * 当前用户对本页这些动态是否点过赞。用当前用户加本页 id 做交集，不扫他的全部点赞。
