@@ -21,6 +21,12 @@ import java.util.List;
  */
 @Mapper
 public interface RoomInfoMapper extends BaseMapper<RoomInfoDO> {
+    /** 房间列表按当前用户过滤，个人拉黑只看房主发起的方向。 */
+    String VISIBLE = """
+            AND NOT EXISTS (SELECT 1 FROM room_blacklist rb WHERE rb.room_no=r.room_no AND rb.user_id=#{userId})
+            AND NOT EXISTS (SELECT 1 FROM user_blacklist ub WHERE ub.user_id=r.owner_user_id AND ub.target_user_id=#{userId})
+            """;
+
     /** 按房间号锁定主表记录，串行执行房间变更与授权回填。 */
     @Select("SELECT * FROM room_info WHERE room_no = #{roomNo} FOR UPDATE")
     RoomInfoDO lock(@Param("roomNo") String roomNo);
@@ -134,8 +140,9 @@ public interface RoomInfoMapper extends BaseMapper<RoomInfoDO> {
      */
     @Select("""
             <script>
-            SELECT * FROM room_info
+            SELECT r.* FROM room_info r
             WHERE status = 'ACTIVE'
+            """ + VISIBLE + """
             <if test="countryCode != null">
               AND country_code = #{countryCode}
             </if>
@@ -146,18 +153,20 @@ public interface RoomInfoMapper extends BaseMapper<RoomInfoDO> {
             LIMIT #{limit}
             </script>
             """)
-    List<RoomInfoDO> listBeforeId(@Param("countryCode") String countryCode, @Param("id") Long id,
+    List<RoomInfoDO> listBeforeId(@Param("userId") String viewer, @Param("countryCode") String countryCode, @Param("id") Long id,
             @Param("limit") int limit);
 
     /** 在线房间按非空房间号集合批量复核，解散提交后即使 Redis 未清理也不展示。 */
     @Select("""
             <script>
-            SELECT * FROM room_info
-            WHERE status = 'ACTIVE' AND room_no IN
+            SELECT r.* FROM room_info r
+            WHERE status = 'ACTIVE'
+            """ + VISIBLE + """
+            AND room_no IN
             <foreach collection="roomNos" item="roomNo" open="(" separator="," close=")">#{roomNo}</foreach>
             </script>
             """)
-    List<RoomInfoDO> listActiveByRoomNos(@Param("roomNos") List<String> roomNos);
+    List<RoomInfoDO> listActiveByRoomNos(@Param("userId") String viewer, @Param("roomNos") List<String> roomNos);
 
     /**
      * 后台分页。可按房主和状态筛。

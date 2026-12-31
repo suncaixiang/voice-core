@@ -1,5 +1,6 @@
 package com.voice.user.service.impl;
 
+import com.voice.user.service.UserBlacklistService;
 import com.voice.common.api.CursorPages;
 import com.voice.common.error.BizException;
 import com.voice.common.error.ErrorCode;
@@ -39,6 +40,10 @@ import java.util.function.Function;
  */
 @Service
 public class UserRelationServiceImpl implements UserRelationService {
+    /** 个人双向限制。 */
+    @jakarta.annotation.Resource
+    private UserBlacklistService blacklist;
+
     /** 双方校验后按明确的关注方向写入。 */
     @Resource
     private RelationWriter writer;
@@ -79,6 +84,7 @@ public class UserRelationServiceImpl implements UserRelationService {
             var target = requireFollowTarget(accountByUserId(targetUserId));
             // 账号状态可能在等待锁期间变化，按发起人和目标各自的错误码复核。
             var pair = lockPair(actor.getUserId(), target.getUserId());
+            blacklist.requireInteraction(actor.getUserId(), target.getUserId());
             writer.follow(requireFollower(pair.actor()), requireFollowTarget(pair.target()));
         });
     }
@@ -93,6 +99,7 @@ public class UserRelationServiceImpl implements UserRelationService {
                 return;
             }
             var pair = lockPair(actor, target);
+            blacklist.requireInteraction(actor, target);
             writer.remove(requirePresent(pair.actor()).getUserId(), requireAccount(pair.target()).getUserId());
         });
     }
@@ -113,6 +120,7 @@ public class UserRelationServiceImpl implements UserRelationService {
             String fan = requireAccount(accountByUserId(targetUserId)).getUserId();
             String actor = requirePresent(accountByUserId(fromUserId)).getUserId();
             var pair = lockPair(actor, fan);
+            blacklist.requireInteraction(actor, fan);
             writer.remove(requireAccount(pair.target()).getUserId(), requirePresent(pair.actor()).getUserId());
         });
     }

@@ -33,6 +33,12 @@ class RoomSnapshots {
         this.redis = redis;
     }
 
+    /** 房主拉黑同时撤销待确认凭证，不能只查已确认成员。 */
+    String sessionInRoom(String room, String user) {
+        var state = redis.<String, String>getMap(RoomRedisKeys.user(user)).getAll(Set.of("room", "sid"));
+        return room.equals(state.get("room")) ? state.get("sid") : null;
+    }
+
     /** 按用户号查找已确认且仍有效的房间，不读取对方的登录凭证，也不续期。 */
     String currentRoomNo(String userId) {
         try {

@@ -1,5 +1,6 @@
 package com.voice.room.service.impl;
 
+import com.voice.user.dao.UserBlacklistMapper;
 import com.voice.infrastructure.redis.RoomRedisKeys;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -26,6 +27,10 @@ import com.voice.common.error.ErrorCode;
  */
 @Service
 class RoomBlacklistStore {
+    /** 房主主动发起的个人拉黑。 */
+    @jakarta.annotation.Resource
+    private UserBlacklistMapper personal;
+
     /** 黑名单关系。 */
     @Resource
     private RoomBlacklistMapper blocks;
@@ -47,33 +52,55 @@ class RoomBlacklistStore {
 
     /** 与准入和心跳脚本共用同一个按房间隔离的集合。 */
     static String key(String room) {
-        return RoomRedisKeys.BASE + room + ":blacklist";
+        return RoomRedisKeys.blacklist(room);
     }
 
     /** 黑名单优先于密码检查，避免改变失败计数。 */
     void requireAllowed(String room, String user) {
-        if (blocked(room, user)) {
-            throw new BizException(ErrorCode.ROOM_BLACKLISTED);
+        var denial = denial(room, user);
+        if (denial != null) {
+            throw new BizException(denial);
         }
     }
 
-    /** 一次批量检查就绪标志和用户。首次回填才锁房，排队者不重复读名单。 */
+    /** 房外只返回能否查看，不暴露具体原因。 */
     boolean blocked(String room, String user) {
+        return denial(room, user) != null;
+    }
+
+    /** 同一房间集合区分独立名单，房间拉黑优先返回原错误码。 */
+    private ErrorCode denial(String room, String user) {
         RSet<String> members = redis.getSet(key(room));
-        var hits = members.containsEach(List.of(READY, user));
-        if (hits.contains(READY)) {
-            return hits.contains(user);
+        var fields = List.of(READY, user, RoomRedisKeys.ownerBlock(user));
+        var hits = members.containsEach(fields);
+        if (!hits.contains(READY)) {
+            if (TransactionSynchronizationManager.isActualTransactionActive()) {
+                return transactionDenial(room, user);
+            }
+            ensureLoaded(room, members);
+            hits = members.containsEach(fields);
+            if (!hits.contains(READY)) {
+                throw new BizException(ErrorCode.BUSY);
+            }
         }
-        if (TransactionSynchronizationManager.isActualTransactionActive()) {
-            // 已在事务内不能等待需要同一行锁的回填者，也不能发布未提交的名单。
-            return blocks.contains(room, user);
+        if (hits.contains(user)) {
+            return ErrorCode.ROOM_BLACKLISTED;
         }
-        ensureLoaded(room, members);
-        var current = members.containsEach(List.of(READY, user));
-        if (!current.contains(READY)) {
-            throw new BizException(ErrorCode.BUSY);
+        return hits.contains(RoomRedisKeys.ownerBlock(user)) ? ErrorCode.ROOM_PERMISSION_DENIED : null;
+    }
+
+    /** 事务内不能等待其他回填者持有同一房间锁，也不能把未提交的变更发布到 Redis。 */
+    private ErrorCode transactionDenial(String room, String user) {
+        if (blocks.contains(room, user)) {
+            return ErrorCode.ROOM_BLACKLISTED;
         }
-        return current.contains(user);
+        var row = rooms.getByRoomNo(room);
+        return row != null && personal.contains(row.getOwnerUserId(), user) ? ErrorCode.ROOM_PERMISSION_DENIED : null;
+    }
+
+    /** 重连只回填房间名单，具体用户的权限与路由快照一起读取。 */
+    void ensureLoaded(String room) {
+        ensureLoaded(room, redis.getSet(key(room)));
     }
 
     /** 在申请数据库连接之前合并本机并发回填，等待超时不能放行。 */
@@ -111,6 +138,9 @@ class RoomBlacklistStore {
             return;
         }
         var ids = new java.util.ArrayList<>(blocks.users(room));
+        for (String user : personal.targets(row.getOwnerUserId())) {
+            ids.add(RoomRedisKeys.ownerBlock(user));
+        }
         ids.add(READY);
         var batch = redis.createBatch(BatchOptions.defaults().executionMode(BatchOptions.ExecutionMode.IN_MEMORY_ATOMIC));
         var set = batch.<String>getSet(key(room));

@@ -70,11 +70,14 @@ class RoomFollowServiceImplTest {
 
     @BeforeEach
     void inject() {
+        ReflectionTestUtils.setField(service, "admission", org.mockito.Mockito.mock(RoomBlacklistStore.class));
         ReflectionTestUtils.setField(service, "follows", follows);
         ReflectionTestUtils.setField(service, "rooms", rooms);
         when(settings.cached()).thenReturn(defaults);
-        ReflectionTestUtils.setField(service, "cards", new RoomCardSupport(resources, settings, snapshots,
-                mock(com.voice.user.service.ProfileImageDisplayService.class), countries));
+        var cards = new RoomCardSupport(resources, settings, snapshots,
+                mock(com.voice.user.service.ProfileImageDisplayService.class), countries);
+        ReflectionTestUtils.setField(cards, "blacklist", mock(com.voice.user.service.UserBlacklistService.class));
+        ReflectionTestUtils.setField(service, "cards", cards);
         ReflectionTestUtils.setField(service, "accounts", accounts);
         when(snapshots.previews(List.of("4829173"))).thenReturn(List.of(
                 new RoomOnlinePreview("4829173", 4, List.of("11223344"))));
@@ -225,13 +228,15 @@ class RoomFollowServiceImplTest {
     @Test
     void listFollowersOmitsCancelledAccounts() {
         RoomFollowerView nora = follower(201L, "11111111", "Nora");
-        when(follows.listFollowers(eq("4829173"), isNull(), isNull(), eq(21))).thenReturn(List.of(nora));
-        PageResult<RoomFollowerView> page = service.listFollowers("4829173", new RoomListQuery());
+        when(follows.listFollowers(eq("37261948"), eq("4829173"), isNull(), isNull(), eq(21))).thenReturn(List.of(nora));
+        var query = new RoomListQuery();
+        query.setViewerUserId("37261948");
+        PageResult<RoomFollowerView> page = service.listFollowers("4829173", query);
         assertEquals(1, page.items().size());
         assertEquals("11111111", page.items().get(0).getUserId());
         assertEquals("Nora", page.items().get(0).getNickname());
         assertNull(page.nextCursor());
-        verify(follows).listFollowers("4829173", null, null, 21);
+        verify(follows).listFollowers("37261948", "4829173", null, null, 21);
     }
 
     @Test
@@ -239,7 +244,7 @@ class RoomFollowServiceImplTest {
         when(rooms.getByRoomNo("4829173")).thenReturn(room(RoomStatus.DISSOLVED));
         BizException ex = assertThrows(BizException.class, () -> service.listFollowers("4829173", new RoomListQuery()));
         assertEquals(ErrorCode.NOT_FOUND, ex.errorCode());
-        verify(follows, never()).listFollowers(anyString(), any(), any(), anyInt());
+        verify(follows, never()).listFollowers(any(), anyString(), any(), any(), anyInt());
     }
 
     @Test

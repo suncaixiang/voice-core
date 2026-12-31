@@ -1,5 +1,6 @@
 package com.voice.user.service.impl;
 
+import com.voice.user.dao.UserBlacklistMapper;
 import com.voice.common.text.AppClock;
 import com.voice.user.dao.UserFollowMapper;
 import com.voice.user.dao.UserFollowRecordMapper;
@@ -15,6 +16,8 @@ import org.springframework.stereotype.Service;
  */
 @Service
 class UserRelationCleanupService {
+    /** 注销时同时清理仅有拉黑关系的双方。 */
+    private final UserBlacklistMapper blocks;
     /** 双向关注关系。 */
     private final UserFollowMapper follows;
     /** 取关历史。 */
@@ -26,7 +29,8 @@ class UserRelationCleanupService {
 
     /** 注入用户库关系组件。 */
     UserRelationCleanupService(UserFollowMapper follows, UserFollowRecordMapper records,
-                               UserRedDotMapper dots, RelationStatsSupport stats) {
+                               UserRedDotMapper dots, RelationStatsSupport stats, UserBlacklistMapper blocks) {
+        this.blocks = blocks;
         this.follows = follows;
         this.records = records;
         this.dots = dots;
@@ -36,6 +40,7 @@ class UserRelationCleanupService {
     /** 本人也参与加锁和统计归零，互关双方只需锁一次。 */
     List<String> affectedUsers(String userId) {
         var ids = new TreeSet<>(follows.peers(userId));
+        ids.addAll(blocks.peers(userId));
         ids.add(userId);
         return List.copyOf(ids);
     }
@@ -51,6 +56,7 @@ class UserRelationCleanupService {
                 throw new IllegalStateException("注销取关流水数量与删除关系数量不一致");
             }
         }
+        blocks.clear(userId);
         dots.deleteByUserId(userId);
         stats.recalculateBatch(ids, now);
     }

@@ -67,6 +67,7 @@ class UserRelationServiceImplTest {
 
     @BeforeEach
     void inject() {
+        ReflectionTestUtils.setField(relations, "blacklist", org.mockito.Mockito.mock(com.voice.user.service.UserBlacklistService.class));
         ReflectionTestUtils.setField(relations, "follows", follows);
         var stats = new RelationStatsSupport(statistics, follows);
         ReflectionTestUtils.setField(relations, "stats", stats);

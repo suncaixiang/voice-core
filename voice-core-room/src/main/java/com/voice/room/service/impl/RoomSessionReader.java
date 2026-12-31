@@ -47,7 +47,7 @@ final class RoomSessionReader {
         var admin = admins.containsAsync(uid);
         // 与会话读取保持同一原子快照，禁止清理完成前的旧会话借续签再次取到 RTC 凭证。
         var blacklist = batch.<String>getSet(RoomBlacklistStore.key(room));
-        var allowedState = blacklist.containsEachAsync(java.util.List.of("ready", uid));
+        var allowedState = blacklist.containsEachAsync(java.util.List.of("ready", uid, RoomRedisKeys.ownerBlock(uid)));
         var members = batch.<String, String>getMap(RoomRedisKeys.members(room));
         var member = members.getAsync(uid);
         var count = members.sizeAsync();
@@ -80,6 +80,9 @@ final class RoomSessionReader {
         }
         if (state.contains(uid)) {
             throw new BizException(ErrorCode.ROOM_BLACKLISTED);
+        }
+        if (state.contains(RoomRedisKeys.ownerBlock(uid))) {
+            throw new BizException(ErrorCode.ROOM_PERMISSION_DENIED);
         }
     }
 

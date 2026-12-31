@@ -1,5 +1,6 @@
 package com.voice.room.service.impl;
 
+import com.voice.user.service.UserBlacklistService;
 import com.voice.room.enums.RoomInfoField;
 import com.voice.room.enums.RoomOperationType;
 import com.voice.room.service.RoomBackgroundService;
@@ -51,6 +52,14 @@ import java.util.List;
  */
 @Service
 public class RoomServiceImpl implements RoomService {
+    /** 房主个人拉黑及房间名单准入。 */
+    @jakarta.annotation.Resource
+    private RoomBlacklistStore admission;
+
+    /** 个人拉黑与双向互动权限。 */
+    @jakarta.annotation.Resource
+    private UserBlacklistService blacklist;
+
     /** 只推送真正发生变动的公开字段。 */
     @jakarta.annotation.Resource
     private RoomEventPublisher publisher;
@@ -134,18 +143,22 @@ public class RoomServiceImpl implements RoomService {
 
     /** 个人主页只查询目标房间号，密码和黑名单由实际进房时校验。 */
     @Override
-    public String track(String userId) {
+    public String track(String viewer, String userId) {
         var target = accounts.getByUserId(userId);
         // 与个人主页的可见性保持一致，不公开已注销账号的在房信息。
         if (target == null || AccountStatus.CANCELLED.matches(target.getStatus())) {
             throw new BizException(ErrorCode.NOT_FOUND);
         }
+        if (blacklist.restricted(viewer, userId)) {
+            return null;
+        }
         String roomNo = snapshots.currentRoomNo(userId);
         // 解散事务可能已提交而 Redis 还在清理，返回前复核房间状态。
-        if (roomNo != null && rooms.active(roomNo)) {
-            return roomNo;
+        if (roomNo == null || !rooms.active(roomNo)) {
+            roomNo = rooms.getActiveRoomNoByOwner(userId);
         }
-        return rooms.getActiveRoomNoByOwner(userId);
+        // 已选中的房间不可访问时不能改跳目标用户的其他房间。
+        return roomNo == null || admission.blocked(roomNo, viewer) ? null : roomNo;
     }
 
     @Override
@@ -154,6 +167,9 @@ public class RoomServiceImpl implements RoomService {
         // 已解散的房间仍保留数据库记录，房外查询统一按不存在处理。
         if (row == null || !RoomStatus.ACTIVE.matches(row.getStatus())) {
             throw new BizException(ErrorCode.NOT_FOUND, "房间不存在");
+        }
+        if (admission.blocked(roomNo, viewerId)) {
+            throw new BizException(ErrorCode.NOT_FOUND);
         }
         // 复用客户端封面审核规则，基础资料查询不依赖在房成员快照。
         RoomView view = RoomViews.forApp(resources, settings, List.of(row), viewerId).getFirst();
@@ -190,7 +206,7 @@ public class RoomServiceImpl implements RoomService {
         CursorCodec.Cursor cursor = CursorPages.decode(condition.getCursor());
         String countryCode = RoomFilters.countryFilter(condition.getCountryCode());
         // 先在数据库筛选再多取一条，避免跨国房间挤占本页名额，导致游标提前结束。
-        List<RoomInfoDO> rows = rooms.listBeforeId(countryCode, CursorPages.id(cursor), CursorPages.fetchSize(pageSize));
+        List<RoomInfoDO> rows = rooms.listBeforeId(condition.getViewerUserId(), countryCode, CursorPages.id(cursor), CursorPages.fetchSize(pageSize));
         List<RoomInfoDO> page = CursorPages.pageRows(rows, pageSize);
         List<RoomView> items = cards.list(page, condition.getViewerUserId());
         return CursorPages.page(rows.size(), pageSize, page, RoomInfoDO::getCreated, RoomInfoDO::getId, items);

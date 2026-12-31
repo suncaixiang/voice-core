@@ -1,5 +1,7 @@
 package com.voice.user.dao;
 
+import com.voice.user.enums.UserFollowStatus;
+import org.apache.ibatis.annotations.Update;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.voice.user.dataobject.UserFollowDO;
 import com.voice.user.model.RelationEdge;
@@ -19,6 +21,20 @@ import java.util.List;
  */
 @Mapper
 public interface UserFollowMapper extends BaseMapper<UserFollowDO> {
+    /** 双方任一方向，限定要切换的关系状态。 */
+    String PAIR = " WHERE relation_status=#{expected} AND ((follower_id=#{actor} AND following_id=#{peer})"
+            + " OR (follower_id=#{peer} AND following_id=#{actor}))";
+
+    /** 只有实际存在的关注才影响名额和统计。 */
+    @Select("SELECT follower_id FROM user_follow" + PAIR)
+    List<String> sources(@Param("actor") String actor, @Param("peer") String peer,
+                         @Param("expected") UserFollowStatus expected);
+
+    /** 冻结或恢复已有记录，不改变时间和关注顺序。 */
+    @Update("UPDATE user_follow SET relation_status=#{next}" + PAIR)
+    int changeStatus(@Param("actor") String actor, @Param("peer") String peer,
+                     @Param("expected") UserFollowStatus expected, @Param("next") UserFollowStatus next);
+
     /** 三类名单都用 a 指代对方账号。分页前按字面量匹配，数字也可命中昵称，% 和 _ 不作通配符。 */
     String PEER_KEYWORD = """
             <if test="keyword != null">
@@ -61,7 +77,7 @@ public interface UserFollowMapper extends BaseMapper<UserFollowDO> {
      * @param followingId 被关注人
      * @return 删除行数
      */
-    @Delete("DELETE FROM user_follow WHERE follower_id = #{followerId} AND following_id = #{followingId}")
+    @Delete("DELETE FROM user_follow WHERE follower_id = #{followerId} AND following_id = #{followingId} AND relation_status = 'ACTIVE'")
     int deleteByPair(@Param("followerId") String followerId, @Param("followingId") String followingId);
 
     /**
@@ -71,7 +87,7 @@ public interface UserFollowMapper extends BaseMapper<UserFollowDO> {
      * @param followingId 被关注人
      * @return 已关注为 1，否则为 0
      */
-    @Select("SELECT COUNT(*) FROM user_follow WHERE follower_id = #{followerId} AND following_id = #{followingId}")
+    @Select("SELECT COUNT(*) FROM user_follow WHERE follower_id = #{followerId} AND following_id = #{followingId} AND relation_status = 'ACTIVE'")
     int countPair(@Param("followerId") String followerId, @Param("followingId") String followingId);
 
     /**
@@ -84,10 +100,10 @@ public interface UserFollowMapper extends BaseMapper<UserFollowDO> {
     @Select("""
             <script>
             SELECT follower_id, following_id, created, id FROM user_follow
-            WHERE (follower_id = #{userId} AND following_id IN
+            WHERE relation_status = 'ACTIVE' AND ((follower_id = #{userId} AND following_id IN
             <foreach collection="peerIds" item="id" open="(" separator="," close=")">#{id}</foreach>)
                OR (following_id = #{userId} AND follower_id IN
-            <foreach collection="peerIds" item="id" open="(" separator="," close=")">#{id}</foreach>)
+            <foreach collection="peerIds" item="id" open="(" separator="," close=")">#{id}</foreach>))
             </script>
             """)
     List<RelationEdge> listEdges(@Param("userId") String userId, @Param("peerIds") List<String> peerIds);
@@ -104,10 +120,10 @@ public interface UserFollowMapper extends BaseMapper<UserFollowDO> {
      */
     @Select("""
             <script>
-            SELECT f.id, f.follower_id, f.following_id, f.created
+            SELECT f.id, f.relation_status, f.follower_id, f.following_id, f.created
             FROM user_follow f
             INNER JOIN user_account a ON a.user_id = f.following_id AND a.status &lt;&gt; 'CANCELLED'
-            WHERE f.follower_id = #{userId}
+            WHERE f.follower_id = #{userId} AND f.relation_status = 'ACTIVE'
             """ + PEER_KEYWORD + """
             <if test="created != null and id != null">
               AND (f.created &lt; #{created} OR (f.created = #{created} AND f.id &lt; #{id}))
@@ -134,10 +150,10 @@ public interface UserFollowMapper extends BaseMapper<UserFollowDO> {
      */
     @Select("""
             <script>
-            SELECT f.id, f.follower_id, f.following_id, f.created
+            SELECT f.id, f.relation_status, f.follower_id, f.following_id, f.created
             FROM user_follow f
             INNER JOIN user_account a ON a.user_id = f.follower_id AND a.status &lt;&gt; 'CANCELLED'
-            WHERE f.following_id = #{userId}
+            WHERE f.following_id = #{userId} AND f.relation_status = 'ACTIVE'
             """ + PEER_KEYWORD + """
             <if test="created != null and id != null">
               AND (f.created &lt; #{created} OR (f.created = #{created} AND f.id &lt; #{id}))
@@ -173,7 +189,7 @@ public interface UserFollowMapper extends BaseMapper<UserFollowDO> {
               ON peer.follower_id = mine.following_id
              AND peer.following_id = mine.follower_id
             INNER JOIN user_account a ON a.user_id = mine.following_id AND a.status &lt;&gt; 'CANCELLED'
-            WHERE mine.follower_id = #{userId}
+            WHERE mine.follower_id = #{userId} AND mine.relation_status = 'ACTIVE' AND peer.relation_status = 'ACTIVE'
             """ + PEER_KEYWORD + """
             <if test="created != null and id != null">
               AND (GREATEST(mine.created, peer.created) &lt; #{created}
@@ -196,7 +212,7 @@ public interface UserFollowMapper extends BaseMapper<UserFollowDO> {
      * @param userId 8 位用户号
      * @return 关注数
      */
-    @Select("SELECT COUNT(*) FROM user_follow WHERE follower_id = #{userId}")
+    @Select("SELECT COUNT(*) FROM user_follow WHERE follower_id = #{userId} AND relation_status = 'ACTIVE'")
     int countFollowing(@Param("userId") String userId);
 
     /**
@@ -205,7 +221,7 @@ public interface UserFollowMapper extends BaseMapper<UserFollowDO> {
      * @param userId 8 位用户号
      * @return 粉丝数
      */
-    @Select("SELECT COUNT(*) FROM user_follow WHERE following_id = #{userId}")
+    @Select("SELECT COUNT(*) FROM user_follow WHERE following_id = #{userId} AND relation_status = 'ACTIVE'")
     long countFollower(@Param("userId") String userId);
 
     /**
@@ -219,7 +235,7 @@ public interface UserFollowMapper extends BaseMapper<UserFollowDO> {
             INNER JOIN user_follow peer
               ON peer.follower_id = mine.following_id
              AND peer.following_id = mine.follower_id
-            WHERE mine.follower_id = #{userId}
+            WHERE mine.follower_id = #{userId} AND mine.relation_status = 'ACTIVE' AND peer.relation_status = 'ACTIVE'
             """)
     int countFriend(@Param("userId") String userId);
 }

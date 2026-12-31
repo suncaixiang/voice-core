@@ -44,27 +44,29 @@ public class RoomRemovalService {
     private static final String BLOCK = RedisScripts.load("room/blacklist.lua");
 
     /** 在拉黑事务内登记原会话摘要，禁止将用户原始凭证写入任务。 */
-    void enqueue(String room, String user, String sid) {
+    void enqueue(String room, String user, String sid, RoomEventType type) {
         var task = new RoomEventTaskDO();
         task.setRoomNo(room);
         task.setUserId(user);
         task.setSessionDigest(digest(sid));
-        task.setEventType(RoomEventType.ROOM_BLACKLISTED.name());
+        task.setEventType(type.name());
         task.setRetryAt(AppClock.now().plusSeconds(5));
         tasks.insert(task);
         // 不在提交回调里再拿连接。清理或线程池失败时保留数据库任务。
         AfterCommit.recoverable(() -> {
             evict(task, sid);
-            worker.execute(() -> tasks.complete(task.getId(), RoomEventType.ROOM_BLACKLISTED));
+            worker.execute(() -> tasks.complete(task.getId(), type));
         }, ex -> org.slf4j.LoggerFactory.getLogger(getClass()).warn("退房待补偿 id={} type={}",
                         task.getId(), ex.getClass().getSimpleName()));
     }
 
     /** 先完成已提交的强制退房；失败时不能放开准入，否则原会话可能复活。 */
     void finishPending(String room, String user) {
-        for (var task : tasks.listByUserAndType(room, user, RoomEventType.ROOM_BLACKLISTED)) {
-            evictOriginal(task);
-            tasks.complete(task.getId(), RoomEventType.ROOM_BLACKLISTED);
+        for (var type : List.of(RoomEventType.ROOM_BLACKLISTED, RoomEventType.ROOM_FORCED_LEAVE)) {
+            for (var task : tasks.listByUserAndType(room, user, type)) {
+                evictOriginal(task);
+                tasks.complete(task.getId(), type);
+            }
         }
     }
 
@@ -81,7 +83,7 @@ public class RoomRemovalService {
         String direct = presence.pushChannel();
         String revocation = RedisScripts.text(redis, BLOCK, List.of(RoomRedisKeys.BASE),
                 RoomRedisKeys.channel(direct), task.getRoomNo(), task.getUserId(), direct,
-                task.isFormerAdmin() ? RoomRole.ADMIN.name() : "", sid, RoomEventType.ROOM_BLACKLISTED.name());
+                task.isFormerAdmin() ? RoomRole.ADMIN.name() : "", sid, task.getEventType());
         if (revocation != null && !revocation.isEmpty()) {
             events.publishEvent(new RoomRevocationReady(revocation));
         }

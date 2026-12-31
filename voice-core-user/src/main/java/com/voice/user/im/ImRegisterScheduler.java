@@ -1,5 +1,6 @@
 package com.voice.user.im;
 
+import com.voice.user.im.service.impl.ImBlacklistSync;
 import com.voice.user.im.service.ImAccountService;
 import jakarta.annotation.Resource;
 import org.slf4j.Logger;
@@ -15,6 +16,10 @@ import java.time.Duration;
  * @author scx
  */
 public class ImRegisterScheduler {
+    /** 声网双向黑名单补偿。 */
+    @jakarta.annotation.Resource
+    private ImBlacklistSync blacklist;
+
     /** 补注册日志。 */
     private static final Logger LOG = LoggerFactory.getLogger(ImRegisterScheduler.class);
 
@@ -31,6 +36,7 @@ public class ImRegisterScheduler {
     /** 服务就绪后注册一次。 */
     @EventListener(ApplicationReadyEvent.class)
     public void start() {
+        jobs.repeat("im-blacklist", Duration.ofSeconds(15), blacklist::flush);
         jobs.repeat("im", Duration.ofSeconds(15), this::flush);
     }
 

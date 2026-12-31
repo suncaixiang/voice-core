@@ -12,11 +12,12 @@ CREATE TABLE IF NOT EXISTS user_follow (
   id            BIGINT      NOT NULL AUTO_INCREMENT COMMENT '主键',
   follower_id   CHAR(8)     NOT NULL COMMENT '关注人，8 位用户号',
   following_id  CHAR(8)     NOT NULL COMMENT '被关注人，8 位用户号',
+  relation_status VARCHAR(16) NOT NULL DEFAULT 'ACTIVE' COMMENT '关注状态 ACTIVE有效 BLOCKED因个人拉黑冻结',
   created       DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '关注时间，UTC+3',
   PRIMARY KEY (id),
   UNIQUE KEY uk_follower_following (follower_id, following_id),
-  KEY idx_follower_time (follower_id, created, id),
-  KEY idx_following_time (following_id, created, id)
+  KEY idx_follower_status_time (follower_id, relation_status, created, id),
+  KEY idx_following_status_time (following_id, relation_status, created, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT '用户关注。取消关注物理删除。互相关注即好友';
 
 CREATE TABLE IF NOT EXISTS user_follow_record (
@@ -70,3 +71,32 @@ CREATE TABLE IF NOT EXISTS biz_outbox (
   PRIMARY KEY (id),
   KEY idx_status_id (status, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT '业务出站帧。同事务写入，提交后发 Redis，失败留 PENDING';
+
+CREATE TABLE IF NOT EXISTS user_blacklist (
+    id             BIGINT   NOT NULL AUTO_INCREMENT COMMENT '主键',
+    user_id        CHAR(8)  NOT NULL COMMENT '拉黑发起人用户号',
+    target_user_id CHAR(8)  NOT NULL COMMENT '被拉黑用户号',
+    created        DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间，UTC+3',
+    modified       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+                            ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间，UTC+3',
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_user_target (user_id, target_user_id),
+    KEY idx_target_user (target_user_id, user_id),
+    KEY idx_user_id_page (user_id, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+  COMMENT='个人黑名单';
+
+CREATE TABLE IF NOT EXISTS user_im_blacklist_task (
+    id              BIGINT   NOT NULL AUTO_INCREMENT COMMENT '同步任务主键',
+    lower_user_id   CHAR(8)  NOT NULL COMMENT '排序较小的用户号',
+    higher_user_id  CHAR(8)  NOT NULL COMMENT '排序较大的用户号',
+    retry_at        DATETIME NOT NULL COMMENT '下次尝试时间，UTC+3',
+    created         DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间，UTC+3',
+    modified        DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+                             ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间，UTC+3',
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_user_pair (lower_user_id, higher_user_id),
+    KEY idx_higher_user (higher_user_id),
+    KEY idx_retry_id (retry_at, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+  COMMENT='声网私信双向限制同步待办';

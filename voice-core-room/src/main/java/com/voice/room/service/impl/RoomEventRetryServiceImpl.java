@@ -29,7 +29,8 @@ public class RoomEventRetryServiceImpl implements RoomEventRetryService {
     public void retry() {
         for (var task : tasks.due(AppClock.now())) {
             try {
-                if (RoomEventType.fromName(task.getEventType()) == RoomEventType.ROOM_BLACKLISTED) {
+                var type = RoomEventType.fromName(task.getEventType());
+                if (type == RoomEventType.ROOM_BLACKLISTED || type == RoomEventType.ROOM_FORCED_LEAVE) {
                     // 即时退房无需等待资料发布锁，补偿仍需复核原会话。
                     var now = AppClock.now().withNano(0);
                     var until = now.plusSeconds(15);

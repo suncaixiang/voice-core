@@ -16,6 +16,8 @@ if closed then return 'closed' end
 local blacklist = p..'blacklist'
 if call('SISMEMBER',blacklist,'ready')==0 then return 'busy' end
 if call('SISMEMBER',blacklist,uid)==1 then return 'blacklisted' end
+-- 只检查房主主动拉黑的方向，不向成员暴露个人拉黑原因。
+if call('SISMEMBER',blacklist,'owner:'..uid)==1 then return 'denied' end
 -- 管理员集合即使无人也应有 ready 标记。缺少标记表示缓存还未准备好，不能按普通成员放行。
 if not owner or not access or call('SISMEMBER',p..'admins','ready')==0 then return 'busy' end
 -- 只识别公开房和密码房，未知准入方式拒绝进入。

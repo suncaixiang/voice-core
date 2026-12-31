@@ -1,6 +1,5 @@
 package com.voice.user.im.service.impl;
 
-import com.voice.common.text.AppClock;
 import com.voice.infrastructure.agora.AgoraChatClient;
 import com.voice.infrastructure.agora.model.AgoraChatUser;
 import com.voice.infrastructure.redis.DistributedLockExecutor;
@@ -32,6 +31,9 @@ class ImRegistration {
     @Resource
     private UserAccountMapper users;
 
+    /** 注册成功和已有个人拉黑一并提交。 */
+    @Resource
+    private ImBlacklistSync restrictions;
     /** 本地 IM 账号。 */
     @Resource
     private UserImAccountMapper accounts;
@@ -155,7 +157,7 @@ class ImRegistration {
         try {
             AgoraChatUser remote = chat.register(username);
             String uuid = remote == null || remote.uuid() == null ? "" : remote.uuid();
-            accounts.markRegistered(row.getId(), uuid, AppClock.now());
+            restrictions.registered(row, uuid);
             return accounts.getByUserId(row.getUserId());
         } catch (RuntimeException ex) {
             // 远端或回写失败后仍可补偿，条件更新不能覆盖其他线程已提交的状态。

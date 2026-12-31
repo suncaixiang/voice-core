@@ -12,9 +12,5 @@ public record RoomBlacklistView(
         /** 昵称。 */
         String nickname,
         /** 头像键。 */
-        String avatarKey,
-        /** 操作用户号。 */
-        String operatorUserId,
-        /** 拉黑时间。 */
-        java.time.LocalDateTime created) {
+        String avatarKey) {
 }

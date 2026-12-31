@@ -18,6 +18,8 @@ if state[1] == ARGV[2] and state[2] and state[3] == ARGV[4] then
         local blacklist = KEYS[1]..room..':blacklist'
         if redis.call('SISMEMBER',blacklist,'ready')==0 then return -1 end
         if redis.call('SISMEMBER',blacklist,ARGV[1])==1 then return 0 end
+        -- 只检查房主主动拉黑的方向，不向成员暴露个人拉黑原因。
+        if redis.call('SISMEMBER',blacklist,'owner:'..ARGV[1])==1 then return 0 end
         -- 与进房确认使用同一个截止时间，旧连接升级后也能通过有效心跳补齐索引。
         local deadline = now+tonumber(ARGV[3])
         -- 全局心跳供超时清理，房内截止时间供在线人数统计。两边必须使用同一个时间。

@@ -1,5 +1,6 @@
 package com.voice.user.service.impl;
 
+import com.voice.user.service.UserBlacklistService;
 import com.voice.common.error.BizException;
 import com.voice.common.error.ErrorCode;
 import com.voice.common.text.AppClock;
@@ -27,6 +28,10 @@ import java.time.LocalDateTime;
  */
 @Component
 class MomentCommentWriter {
+    /** 个人拉黑与双向互动权限。 */
+    @jakarta.annotation.Resource
+    private UserBlacklistService blacklist;
+
     /** 新增时校验评论人。 */
     @Resource
     private UserAccountMapper accounts;
@@ -75,15 +80,16 @@ class MomentCommentWriter {
      * 把用户点到的评论收成一级挂载。不传 parent 就是一级评论。
      *
      * @param momentId          动态主键
-     * @param requestedParentId 用户点到的评论。一级评论为空
+     * @param clicked 用户点到的评论。一级评论为空
      * @return 实际要写入的 parent 和被回复者
      */
-    Hang hang(long momentId, Long requestedParentId) {
+    Hang hang(long momentId, UserMomentCommentDO clicked) {
         // 不传 parent 就是一级评论，没有被回复者。
-        if (requestedParentId == null) {
+        if (clicked == null) {
             return new Hang(null, null);
         }
-        Long rootId = locateRoot(momentId, requestedParentId);
+        Long requestedParentId = clicked.getId();
+        Long rootId = clicked.getParentId() == null ? requestedParentId : clicked.getParentId();
         UserMomentCommentDO root = active(momentId, rootId);
         if (root.getParentId() != null) {
             throw missing();
@@ -98,13 +104,25 @@ class MomentCommentWriter {
         return new Hang(rootId, reply.getUserId());
     }
 
-    /** 普通查询只定位挂载关系，不能用这个快照判断父评论仍可回复。 */
-    private Long locateRoot(long momentId, Long targetId) {
-        UserMomentCommentDO hint = commentMapper.selectById(targetId);
-        if (hint == null || hint.getMomentId() != momentId) {
-            throw missing();
+    /** 定位实际互动对象，普通查询不能代替后续对内容状态的加锁复核。 */
+    private UserMomentCommentDO lockParticipants(CreateMomentCommentCommand command) {
+        // 先按用户号锁定动态作者及真实点击的评论作者，再按原顺序锁内容、复核删除状态。
+        var post = moments.selectById(command.getMomentId());
+        if (post == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "动态不存在");
         }
-        return hint.getParentId() == null ? targetId : hint.getParentId();
+        var targets = new java.util.TreeSet<String>();
+        targets.add(post.getUserId());
+        UserMomentCommentDO clicked = null;
+        if (command.getParentId() != null) {
+            clicked = commentMapper.selectById(command.getParentId());
+            if (clicked == null || !post.getId().equals(clicked.getMomentId())) {
+                throw missing();
+            }
+            targets.add(clicked.getUserId());
+        }
+        blacklist.lockInteraction(command.getUserId(), targets);
+        return clicked;
     }
 
     /** 当前读与软删除互斥，不能使用事务开始时的旧快照。 */
@@ -146,13 +164,14 @@ class MomentCommentWriter {
         // 游客不能评论或回复，在过滤内容和获取动态行锁前拒绝。
         UserAccountDO author = MomentChecks.requireOperator(accounts.getByUserId(command.getUserId()));
         String content = sensitiveWords.mask(MomentTexts.comment(command.getContent()));
+        var clicked = lockParticipants(command);
         // 一级评论会改变计数。回复只需保护动态状态，允许多个线程并发回复。
         UserMomentDO moment = command.getParentId() == null ? moments.lockForUpdate(command.getMomentId())
                 : moments.share(command.getMomentId());
         if (moment == null || !MomentStatus.COMPLETED.matches(moment.getStatus())) {
             throw new BizException(ErrorCode.NOT_FOUND, "动态不存在");
         }
-        Hang hang = hang(moment.getId(), command.getParentId());
+        Hang hang = hang(moment.getId(), clicked);
         LocalDateTime now = AppClock.now();
         UserMomentCommentDO row = new UserMomentCommentDO();
         row.setMomentId(moment.getId());

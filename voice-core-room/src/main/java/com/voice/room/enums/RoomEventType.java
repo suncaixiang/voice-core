@@ -23,6 +23,8 @@ public enum RoomEventType {
     ROOM_ADMIN_REMOVED,
     /** 通知被拉黑用户退出原会话。 */
     ROOM_BLACKLISTED,
+    /** 通知指定会话退出，不透露个人拉黑原因。 */
+    ROOM_FORCED_LEAVE,
     /** 房间已解散。 */
     ROOM_DISSOLVED,
     /** 连接恢复后需要重新同步房间状态。 */

@@ -1,5 +1,6 @@
 package com.voice.room.service.impl;
 
+import com.voice.user.service.UserBlacklistService;
 import com.voice.config.service.CountryService;
 import com.voice.room.service.RoomSettingService;
 import com.voice.config.util.CountryFlags;
@@ -23,6 +24,10 @@ import java.util.stream.Collectors;
  */
 @Component
 class RoomCardSupport {
+    /** 个人拉黑与双向互动权限。 */
+    @jakarta.annotation.Resource
+    private UserBlacklistService blacklist;
+
     /** 封面审核结果。 */
     private final MediaResourceService resources;
     /** 未通过审核时的默认封面。 */
@@ -84,6 +89,8 @@ class RoomCardSupport {
         if (ids.isEmpty()) {
             return Map.of();
         }
-        return images.avatars(viewer, ids);
+        var restricted = blacklist.restrictedUsers(viewer, ids);
+        var visible = ids.stream().filter(id -> !restricted.contains(id)).toList();
+        return visible.isEmpty() ? Map.of() : images.avatars(viewer, visible);
     }
 }

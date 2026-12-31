@@ -71,6 +71,7 @@ public interface RoomFollowMapper extends BaseMapper<RoomFollowDO> {
             FROM room_follow f
             INNER JOIN room_info r ON r.room_no = f.room_no AND r.status = 'ACTIVE'
             WHERE f.user_id = #{userId}
+            """ + RoomInfoMapper.VISIBLE + """
             <if test="created != null and id != null">
               AND (f.created &lt; #{created} OR (f.created = #{created} AND f.id &lt; #{id}))
             </if>
@@ -98,6 +99,8 @@ public interface RoomFollowMapper extends BaseMapper<RoomFollowDO> {
             FROM room_follow f
             INNER JOIN user_account a ON a.user_id = f.user_id AND a.status &lt;&gt; 'CANCELLED'
             WHERE f.room_no = #{roomNo}
+            AND NOT EXISTS (SELECT 1 FROM user_blacklist b WHERE b.user_id=#{viewer} AND b.target_user_id=f.user_id)
+            AND NOT EXISTS (SELECT 1 FROM user_blacklist b WHERE b.target_user_id=#{viewer} AND b.user_id=f.user_id)
             <if test="created != null and id != null">
               AND (f.created &lt; #{created} OR (f.created = #{created} AND f.id &lt; #{id}))
             </if>
@@ -105,7 +108,7 @@ public interface RoomFollowMapper extends BaseMapper<RoomFollowDO> {
             LIMIT #{limit}
             </script>
             """)
-    List<RoomFollowerView> listFollowers(@Param("roomNo") String roomNo,
+    List<RoomFollowerView> listFollowers(@Param("viewer") String viewer, @Param("roomNo") String roomNo,
             @Param("created") LocalDateTime created,
             @Param("id") Long id,
             @Param("limit") int limit);

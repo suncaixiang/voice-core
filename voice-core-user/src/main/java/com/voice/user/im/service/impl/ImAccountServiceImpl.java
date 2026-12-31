@@ -1,5 +1,6 @@
 package com.voice.user.im.service.impl;
 
+import com.voice.user.service.UserBlacklistService;
 import com.voice.common.error.BizException;
 import com.voice.common.error.ErrorCode;
 import com.voice.common.transaction.AfterCommit;
@@ -37,6 +38,10 @@ import java.util.List;
  */
 @Service
 public class ImAccountServiceImpl implements ImAccountService {
+    /** 个人拉黑与双向互动权限。 */
+    @jakarta.annotation.Resource
+    private UserBlacklistService blacklist;
+
     /** 本地登记和远端注册。 */
     @Resource
     private ImRegistration registration;
@@ -150,6 +155,7 @@ public class ImAccountServiceImpl implements ImAccountService {
             throw new BizException(ErrorCode.PROFILE_INCOMPLETE);
         }
         UserAccountDO target = chatSupport.requireChatTarget(account, targetUserId);
+        blacklist.requireInteraction(account.getUserId(), target.getUserId());
         // 双方资格全部通过后才允许给任一方补注册。
         ensureRegistered(account.getUserId());
         ensureRegistered(target.getUserId());

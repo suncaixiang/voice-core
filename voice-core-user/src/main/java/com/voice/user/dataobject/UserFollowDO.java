@@ -22,6 +22,8 @@ public class UserFollowDO {
     private String followerId;
     /** 被关注人 8 位用户号。 */
     private String followingId;
+    /** 拉黑期间冻结原方向，保留关注时间。 */
+    private com.voice.user.enums.UserFollowStatus relationStatus;
     /** 关注时间。 */
     private LocalDateTime created;
 }

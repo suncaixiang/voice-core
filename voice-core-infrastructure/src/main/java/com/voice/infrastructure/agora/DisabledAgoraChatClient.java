@@ -40,6 +40,16 @@ final class DisabledAgoraChatClient implements AgoraChatClient {
     }
 
     @Override
+    public void block(String owner, String peer) {
+        throw unavailable();
+    }
+
+    @Override
+    public void unblock(String owner, String peer) {
+        throw unavailable();
+    }
+
+    @Override
     public void deactivate(String username) {
         throw unavailable();
     }

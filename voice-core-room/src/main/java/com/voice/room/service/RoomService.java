@@ -26,7 +26,7 @@ public interface RoomService {
     RoomView createByAdmin(CreateRoomCommand command, long adminId);
 
     /** 个人主页 Track 优先返回对方所在房间，其次是名下有效房间，都没有时返回空。 */
-    String track(String userId);
+    String track(String viewer, String userId);
 
     /** 按七位房间号查询未解散房间的公开资料。 */
     RoomView detail(String roomNo, String viewerId);

@@ -26,13 +26,13 @@ public interface UserStatisticsMapper extends BaseMapper<UserStatisticsDO> {
             LEFT JOIN (
                 SELECT f.follower_id, COUNT(*) AS num, COUNT(p.follower_id) AS mutual
                 FROM user_follow f LEFT JOIN user_follow p
-                  ON p.follower_id = f.following_id AND p.following_id = f.follower_id
-                WHERE f.follower_id IN
+                  ON p.follower_id = f.following_id AND p.following_id = f.follower_id AND p.relation_status = 'ACTIVE'
+                WHERE f.relation_status = 'ACTIVE' AND f.follower_id IN
                 <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
                 GROUP BY f.follower_id
             ) outgoing ON outgoing.follower_id = a.user_id
             LEFT JOIN (
-                SELECT following_id, COUNT(*) AS num FROM user_follow WHERE following_id IN
+                SELECT following_id, COUNT(*) AS num FROM user_follow WHERE relation_status = 'ACTIVE' AND following_id IN
                 <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
                 GROUP BY following_id
             ) incoming ON incoming.following_id = a.user_id

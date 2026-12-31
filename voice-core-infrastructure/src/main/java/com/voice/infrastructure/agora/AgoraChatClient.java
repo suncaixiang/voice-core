@@ -12,6 +12,12 @@ import java.util.Map;
  * @author scx
  */
 public interface AgoraChatClient {
+    /** 向指定用户的 IM 黑名单添加一个对象。 */
+    void block(String owner, String peer);
+
+    /** 从指定用户的 IM 黑名单移除一个对象。 */
+    void unblock(String owner, String peer);
+
     /**
      * 配置齐了才能调声网。
      */

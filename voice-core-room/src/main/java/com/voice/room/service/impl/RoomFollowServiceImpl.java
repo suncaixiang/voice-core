@@ -34,6 +34,10 @@ import java.util.List;
  */
 @Service
 public class RoomFollowServiceImpl implements RoomFollowService {
+    /** 房主个人拉黑及房间名单准入。 */
+    @jakarta.annotation.Resource
+    private RoomBlacklistStore admission;
+
     /** 关注边。 */
     @Resource
     private RoomFollowMapper follows;
@@ -101,10 +105,14 @@ public class RoomFollowServiceImpl implements RoomFollowService {
     @Override
     public PageResult<RoomFollowerView> listFollowers(String roomNo, RoomListQuery query) {
         RoomInfoDO room = RoomLookups.requireActiveRoom(rooms, roomNo);
-        int pageSize = CursorPages.size(query == null ? null : query.getSize());
-        CursorCodec.Cursor cursor = CursorPages.decode(query == null ? null : query.getCursor());
+        int pageSize = CursorPages.size(query.getSize());
+        CursorCodec.Cursor cursor = CursorPages.decode(query.getCursor());
+        String viewer = RoomLookups.requireUserId(query.getViewerUserId());
+        if (admission.blocked(room.getRoomNo(), viewer)) {
+            throw new BizException(ErrorCode.NOT_FOUND);
+        }
         // 第一页没有游标，从最新的关注人开始。
-        List<RoomFollowerView> rows = follows.listFollowers(room.getRoomNo(), CursorPages.time(cursor),
+        List<RoomFollowerView> rows = follows.listFollowers(viewer, room.getRoomNo(), CursorPages.time(cursor),
                 CursorPages.id(cursor), CursorPages.fetchSize(pageSize));
         List<RoomFollowerView> page = CursorPages.pageRows(rows, pageSize);
         return CursorPages.page(rows.size(), pageSize, page, RoomFollowerView::getFollowedAt, RoomFollowerView::getFollowId,

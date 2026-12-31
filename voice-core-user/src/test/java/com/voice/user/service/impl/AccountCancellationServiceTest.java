@@ -1,5 +1,6 @@
 package com.voice.user.service.impl;
 
+import com.voice.user.dao.UserBlacklistMapper;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder;
 import com.voice.common.error.BizException;
@@ -59,7 +60,8 @@ class AccountCancellationServiceTest {
         sql.execute("CREATE TABLE user_identity(user_id CHAR(8))");
         sql.execute("CREATE TABLE user_im_account(id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id CHAR(8) UNIQUE, "
                 + "im_user_id VARCHAR(32), register_status VARCHAR(16))");
-        sql.execute("CREATE TABLE user_follow(follower_id CHAR(8), following_id CHAR(8), PRIMARY KEY(follower_id,following_id))");
+        sql.execute("CREATE TABLE user_blacklist(user_id CHAR(8),target_user_id CHAR(8))");
+        sql.execute("CREATE TABLE user_follow(relation_status VARCHAR(16) DEFAULT 'ACTIVE', follower_id CHAR(8), following_id CHAR(8), PRIMARY KEY(follower_id,following_id))");
         sql.execute("CREATE TABLE user_follow_record(follower_id CHAR(8), following_id CHAR(8), record_type VARCHAR(16), created TIMESTAMP)");
         sql.execute("CREATE TABLE user_red_dot(user_id CHAR(8))");
         sql.execute("CREATE TABLE user_statistics(user_id CHAR(8) PRIMARY KEY, following_count INT, "
@@ -69,22 +71,25 @@ class AccountCancellationServiceTest {
             sql.update("INSERT INTO user_identity VALUES (?)", id);
             sql.update("INSERT INTO user_red_dot VALUES (?)", id);
         }
+        sql.update("INSERT INTO user_blacklist VALUES ('10000001','10000004'),('10000004','10000001')");
         sql.update("INSERT INTO user_im_account(user_id,register_status) VALUES ('10000001','REGISTERED')");
         sql.update("INSERT INTO user_statistics VALUES ('10000001', 99, 99, 99, NULL), ('10000002', 9, 9, 9, NULL)");
         sql.update("""
-                INSERT INTO user_follow VALUES ('10000001','10000002'),('10000003','10000001'),
+                INSERT INTO user_follow(follower_id,following_id) VALUES ('10000001','10000002'),('10000003','10000001'),
                   ('10000001','10000004'),('10000004','10000001'),('10000002','10000003'),('10000003','10000002')
                 """);
+        sql.update("UPDATE user_follow SET relation_status='BLOCKED' WHERE follower_id='10000004' OR following_id='10000004'");
         var config = new MybatisConfiguration(new Environment("test", new SpringManagedTransactionFactory(), pool));
         config.setMapUnderscoreToCamelCase(true);
-        for (var type : List.of(UserAccountMapper.class, UserFollowMapper.class, UserIdentityMapper.class,
+        for (var type : List.of(UserBlacklistMapper.class, UserAccountMapper.class, UserFollowMapper.class, UserIdentityMapper.class,
                 UserRedDotMapper.class, UserFollowRecordMapper.class, UserStatisticsMapper.class, UserImAccountMapper.class)) {
             config.addMapper(type);
         }
         var session = new SqlSessionTemplate(new MybatisSqlSessionFactoryBuilder().build(config));
         var follows = session.getMapper(UserFollowMapper.class);
         var relations = new UserRelationCleanupService(follows, session.getMapper(UserFollowRecordMapper.class),
-                session.getMapper(UserRedDotMapper.class), new RelationStatsSupport(session.getMapper(UserStatisticsMapper.class), follows));
+                session.getMapper(UserRedDotMapper.class), new RelationStatsSupport(session.getMapper(UserStatisticsMapper.class), follows),
+                session.getMapper(UserBlacklistMapper.class));
         service = new AccountCancellationService(session.getMapper(UserAccountMapper.class),
                 session.getMapper(UserIdentityMapper.class), session.getMapper(UserImAccountMapper.class),
                 relations, events, new JdbcTransactionManager(pool));
@@ -119,6 +124,7 @@ class AccountCancellationServiceTest {
         assertEquals(0, count("SELECT COUNT(*) FROM user_identity WHERE user_id='10000001'"));
         assertEquals(3, count("SELECT COUNT(*) FROM user_red_dot"));
         assertEquals(2, count("SELECT COUNT(*) FROM user_follow"));
+        assertEquals(0, count("SELECT COUNT(*) FROM user_blacklist"));
         assertEquals(4, count("SELECT COUNT(*) FROM user_follow_record WHERE record_type='UNFOLLOW'"));
         assertEquals(List.of("0/0/0", "1/1/1", "1/1/1", "0/0/0"), sql.queryForList(
                 "SELECT CONCAT(following_count,'/',follower_count,'/',friend_count) FROM user_statistics ORDER BY user_id", String.class));
@@ -130,9 +136,9 @@ class AccountCancellationServiceTest {
         for (int i = 1; i <= 201; i++) {
             String id = Integer.toString(20000000 + i);
             sql.update("INSERT INTO user_account VALUES (?, 'REGULAR', 'NORMAL', NULL)", id);
-            sql.update("INSERT INTO user_follow VALUES (?, '10000001')", id);
+            sql.update("INSERT INTO user_follow(follower_id,following_id) VALUES (?, '10000001')", id);
         }
-        sql.update("INSERT INTO user_follow VALUES ('20000201','10000002')");
+        sql.update("INSERT INTO user_follow(follower_id,following_id) VALUES ('20000201','10000002')");
         service.cancel("10000001", AccountType.REGULAR);
         assertEquals(205, count("SELECT COUNT(*) FROM user_statistics"));
         assertEquals(205, count("SELECT COUNT(*) FROM user_follow_record WHERE record_type='UNFOLLOW'"));

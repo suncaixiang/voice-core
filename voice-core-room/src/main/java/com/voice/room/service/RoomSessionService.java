@@ -9,6 +9,9 @@ import com.voice.room.model.command.RoomSessionCommand;
  * @author scx
  */
 public interface RoomSessionService {
+    /** 长连接路由恢复发现准入缓存缺失时，触发按房间回填。 */
+    void warmAdmission(String roomNo);
+
     /** 仅续期指定房间内当前登录已确认的会话，路由失效时返回 false。 */
     boolean heartbeat(String roomNo, String userId, String loginSessionId);
 

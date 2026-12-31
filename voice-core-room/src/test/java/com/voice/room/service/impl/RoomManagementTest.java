@@ -1,5 +1,8 @@
 package com.voice.room.service.impl;
 
+import com.voice.user.enums.UserBlacklistAction;
+import com.voice.user.model.UserBlacklistChangedEvent;
+import com.voice.room.enums.RoomEventType;
 import com.voice.room.enums.RoomInfoField;
 import com.voice.room.enums.RoomOperationType;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -79,8 +82,6 @@ class RoomManagementTest {
     @Test
     void blacklistPageDoesNotLockRoom() {
         var service = new RoomBlacklistServiceImpl();
-        var events = mock(RoomEventPublisher.class);
-        setField(service, "publisher", events);
         var blocks = mock(RoomBlacklistMapper.class);
         var accounts = mock(com.voice.user.dao.UserAccountMapper.class);
         setField(service, "access", access);
@@ -338,12 +339,39 @@ class RoomManagementTest {
         verifyNoMoreInteractions(rooms, history, publisher);
     }
 
+    /** 已互拉时第二位房主也须移除对方，解除时不能恢复管理员或把成员加回。 */
+    @Test
+    void personalBlockAppliesToOwnerDirectionEvenOnSecondBlock() {
+        var listener = new RoomUserBlacklistListener();
+        var cache = mock(RoomBlacklistStore.class);
+        var snapshots = mock(RoomSnapshots.class);
+        var revoke = mock(RoomBlockAdminRemoval.class);
+        var removals = mock(RoomRemovalService.class);
+        setField(listener, "rooms", rooms);
+        setField(listener, "cache", cache);
+        setField(listener, "snapshots", snapshots);
+        setField(listener, "admins", revoke);
+        setField(listener, "removals", removals);
+        String target = "87654321";
+        when(rooms.activeByOwner(owner.userId())).thenReturn(java.util.List.of(room));
+        when(snapshots.sessionInRoom(owner.roomNo(), target)).thenReturn("pending");
+        listener.changed(new UserBlacklistChangedEvent(owner.userId(), target, UserBlacklistAction.ADD, false));
+        listener.changed(new UserBlacklistChangedEvent(owner.userId(), target, UserBlacklistAction.REMOVE, false));
+        verify(cache, org.mockito.Mockito.times(2)).invalidate(owner.roomNo());
+        verify(revoke).revoke(room, owner.userId(), target);
+        verify(removals).enqueue(owner.roomNo(), target, "pending", RoomEventType.ROOM_FORCED_LEAVE);
+        verify(removals).finishPending(owner.roomNo(), target);
+    }
+
     /** 管理员不能拉黑房主和其他管理员，房主拉黑管理员会一并撤权。 */
     @Test
     void onlyOwnerCanBlockAdmin() {
         var service = new RoomBlacklistServiceImpl();
         var events = mock(RoomEventPublisher.class);
-        setField(service, "publisher", events);
+        var revoke = new RoomBlockAdminRemoval();
+        setField(service, "adminRemoval", revoke);
+        setField(revoke, "history", history);
+        setField(revoke, "publisher", events);
         var snapshots = mock(RoomSnapshots.class);
         var roleCache = mock(RoomRoleCache.class);
         var blocks = mock(RoomBlacklistMapper.class);
@@ -351,8 +379,8 @@ class RoomManagementTest {
         var cache = mock(RoomBlacklistStore.class);
         setField(service, "access", access);
         setField(service, "snapshots", snapshots);
-        setField(service, "roleCache", roleCache);
-        setField(service, "admins", admins);
+        setField(revoke, "roleCache", roleCache);
+        setField(revoke, "admins", admins);
         setField(service, "blocks", blocks);
         setField(service, "history", history);
         var removals = mock(RoomRemovalService.class);
@@ -373,7 +401,7 @@ class RoomManagementTest {
         verify(admins).remove(owner.roomNo(), user);
         verify(roleCache).invalidateAdmins(owner.roomNo());
         verify(blocks).add(owner.roomNo(), user, owner.userId());
-        verify(removals).enqueue(owner.roomNo(), user, "sid");
+        verify(removals).enqueue(owner.roomNo(), user, "sid", com.voice.room.enums.RoomEventType.ROOM_BLACKLISTED);
         verify(events).roleChanged(owner.roomNo(), user, com.voice.room.enums.RoomRole.MEMBER);
         verify(cache).invalidate(owner.roomNo());
         when(blocks.remove(owner.roomNo(), user)).thenReturn(1);

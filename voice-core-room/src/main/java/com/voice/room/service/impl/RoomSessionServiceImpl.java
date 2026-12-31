@@ -51,6 +51,15 @@ public class RoomSessionServiceImpl implements RoomSessionService {
     @Resource
     private LoginSessions loginSessions;
 
+    /** 房间准入缓存。 */
+    @Resource
+    private RoomBlacklistStore admission;
+
+    @Override
+    public void warmAdmission(String roomNo) {
+        admission.ensureLoaded(roomNo);
+    }
+
     @Override
     public boolean heartbeat(String roomNo, String userId, String loginSessionId) {
         return sessionStore.heartbeat(roomNo, userId, loginSessionId);

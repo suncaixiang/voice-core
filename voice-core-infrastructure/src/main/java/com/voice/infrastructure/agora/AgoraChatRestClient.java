@@ -86,6 +86,48 @@ final class AgoraChatRestClient implements AgoraChatClient {
     }
 
     @Override
+    public void block(String owner, String peer) {
+        String path = blockPath(owner);
+        ObjectNode body = json.createObjectNode();
+        body.putArray("usernames").add(peer);
+        var response = http.exchange("POST", path, JsonUtils.write(json, body), owner);
+        // 超时后的重试可能已生效，失败时以远端当前名单为准。
+        if (response.statusCode() != 200 && !blocked(owner, peer)) {
+            throw failed(response.statusCode(), owner);
+        }
+    }
+
+    @Override
+    public void unblock(String owner, String peer) {
+        String path = blockPath(owner) + "/" + AgoraChatTransport.encode(peer);
+        var response = http.exchange("DELETE", path, null, owner);
+        if (response.statusCode() != 200 && blocked(owner, peer)) {
+            throw failed(response.statusCode(), owner);
+        }
+    }
+
+    /** 仅在远端操作结果不明确时复核，响应缺失不能视为空名单。 */
+    private boolean blocked(String owner, String peer) {
+        var response = http.exchange("GET", blockPath(owner), null, owner);
+        requireOk(response, owner);
+        var data = JsonUtils.readRequired(json, response.body(), ObjectNode.class).path("data");
+        if (!data.isArray()) {
+            throw failed(response.statusCode(), owner);
+        }
+        for (JsonNode value : data) {
+            if (peer.equals(value.asText())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 声网单人黑名单资源。 */
+    private static String blockPath(String owner) {
+        return "/users/" + AgoraChatTransport.encode(owner) + "/blocks/users";
+    }
+
+    @Override
     public void deactivate(String username) {
         requireOk(http.exchange("POST", "/users/" + AgoraChatTransport.encode(username) + "/deactivate", "{}", username), username);
     }

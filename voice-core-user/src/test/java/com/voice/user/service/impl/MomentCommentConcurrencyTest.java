@@ -1,5 +1,10 @@
 package com.voice.user.service.impl;
 
+import com.voice.user.service.UserBlacklistService;
+import com.voice.user.dao.UserAccountMapper;
+import com.voice.user.dataobject.UserAccountDO;
+import com.voice.config.service.SensitiveWordService;
+import com.voice.user.model.command.CreateMomentCommentCommand;
 import com.voice.common.error.BizException;
 import com.voice.common.error.ErrorCode;
 import com.voice.user.dao.UserMomentCommentMapper;
@@ -40,31 +45,62 @@ class MomentCommentConcurrencyTest {
         ReflectionTestUtils.setField(support, "commentMapper", comments);
     }
 
+    /** 回复二级评论必须检查实际点击的作者和动态作者，不能借用第三人的楼层跳过检查。 */
+    @Test
+    void verifiesBothAuthorsBeforeLockingContent() {
+        var accounts = mock(UserAccountMapper.class);
+        var account = new UserAccountDO();
+        account.setUserId("10000001");
+        account.setStatus("NORMAL");
+        account.setAccountType("REGULAR");
+        when(accounts.getByUserId("10000001")).thenReturn(account);
+        var blacklist = mock(UserBlacklistService.class);
+        ReflectionTestUtils.setField(support, "accounts", accounts);
+        ReflectionTestUtils.setField(support, "sensitiveWords", mock(SensitiveWordService.class));
+        ReflectionTestUtils.setField(support, "blacklist", blacklist);
+        var post = new UserMomentDO();
+        post.setId(7L);
+        post.setUserId("10000002");
+        when(moments.selectById(7L)).thenReturn(post);
+        var clicked = comment(2L, 1L);
+        clicked.setUserId("10000003");
+        clicked.setReplyToUserId("10000004");
+        when(comments.selectById(2L)).thenReturn(clicked);
+        org.mockito.Mockito.doThrow(new BizException(ErrorCode.INTERACTION_RESTRICTED)).when(blacklist)
+                .lockInteraction("10000001", java.util.Set.of("10000002", "10000003"));
+        var command = new CreateMomentCommentCommand();
+        command.setMomentId(7L);
+        command.setParentId(2L);
+        command.setUserId("10000001");
+        command.setContent("reply");
+        assertEquals(ErrorCode.INTERACTION_RESTRICTED,
+                assertThrows(BizException.class, () -> support.addComment(command)).errorCode());
+        verify(moments, org.mockito.Mockito.never()).share(7L);
+        verify(comments, org.mockito.Mockito.never()).insert(any(UserMomentCommentDO.class));
+    }
+
     /** 父评论在定位之后已删除，一级与二级回复都不能继续插入。 */
     @Test
     void rechecksRootAfterDeletion() {
-        when(comments.selectById(1L)).thenReturn(comment(1L, null));
-        when(comments.selectById(2L)).thenReturn(comment(2L, 1L));
         var deleted = comment(1L, null);
         deleted.setStatus("DELETED");
         when(comments.share(7L, 1L)).thenReturn(deleted);
-        assertThrows(BizException.class, () -> support.hang(7L, 1L));
-        assertThrows(BizException.class, () -> support.hang(7L, 2L));
+        assertThrows(BizException.class, () -> support.hang(7L, comment(1L, null)));
+        assertThrows(BizException.class, () -> support.hang(7L, comment(2L, 1L)));
     }
 
     /** 回复目标必须仍在同一根评论下，读取顺序固定。 */
     @Test
     void locksRootBeforeReply() {
         var reply = comment(2L, 1L);
-        when(comments.selectById(2L)).thenReturn(reply);
         when(comments.share(7L, 1L)).thenReturn(comment(1L, null));
         when(comments.share(7L, 2L)).thenReturn(reply);
-        assertEquals(1L, support.hang(7L, 2L).getParentId());
+        assertEquals(1L, support.hang(7L, comment(2L, 1L)).getParentId());
         var ordered = inOrder(comments);
         ordered.verify(comments).share(7L, 1L);
         ordered.verify(comments).share(7L, 2L);
         reply.setStatus("DELETED");
-        assertThrows(BizException.class, () -> support.hang(7L, 2L));
+        assertThrows(BizException.class, () -> support.hang(7L, comment(2L, 1L)));
     }
 
     /** 新回复先提交后由关系条件批量覆盖，两个删除请求只能扣一次。 */

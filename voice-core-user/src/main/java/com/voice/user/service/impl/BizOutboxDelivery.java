@@ -1,5 +1,7 @@
 package com.voice.user.service.impl;
 
+import com.voice.user.enums.OutboxFrameType;
+import com.voice.user.service.UserBlacklistService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.voice.common.text.AppClock;
@@ -22,6 +24,10 @@ import java.util.List;
  */
 @Component
 class BizOutboxDelivery {
+    /** 个人拉黑与双向互动权限。 */
+    @jakarta.annotation.Resource
+    private UserBlacklistService blacklist;
+
     /** 日志。 */
     private static final Logger LOG = LoggerFactory.getLogger(BizOutboxDelivery.class);
 
@@ -53,9 +59,10 @@ class BizOutboxDelivery {
             }
             // 正常路径不回查，只有与其他实例交错领取时才确认每条消息的归属。
             var owned = claimed == ids.size() ? ids : outbox.owned(ids, token);
+            var hidden = restrictedFrames(rows);
             List<Long> sent = new java.util.ArrayList<>();
             for (BizOutboxDO row : rows) {
-                if (owned.contains(row.getId()) && deliver(row, token)) {
+                if (owned.contains(row.getId()) && (hidden.contains(row.getId()) || deliver(row, token))) {
                     sent.add(row.getId());
                 }
             }
@@ -64,6 +71,27 @@ class BizOutboxDelivery {
             LOG.warn("出站任务状态更新失败，等待补偿 ids={}", ids, ex);
             return 0;
         }
+    }
+
+    /** 同一收件人的旧关注帧可能在拉黑后才补发。按批查询，跳过已失效的私人通知。 */
+    private java.util.Set<Long> restrictedFrames(List<BizOutboxDO> rows) {
+        var peers = new java.util.HashMap<Long, String>();
+        for (var row : rows) {
+            if (OutboxFrameType.USER_FOLLOWED.wire().equals(row.getMessageType())
+                    || OutboxFrameType.USER_RELATION_CHANGED.wire().equals(row.getMessageType())) {
+                var body = JsonUtils.readRequired(json, row.getPayload(), ObjectNode.class);
+                String peer = body.path("userId").asText();
+                if (!peer.isBlank()) {
+                    peers.put(row.getId(), peer);
+                }
+            }
+        }
+        if (peers.isEmpty()) {
+            return java.util.Set.of();
+        }
+        var hidden = blacklist.restrictedUsers(rows.getFirst().getUserId(), peers.values());
+        peers.values().retainAll(hidden);
+        return peers.keySet();
     }
 
     /** 发布和断线补发使用相同的事件号，便于接收端去重。 */

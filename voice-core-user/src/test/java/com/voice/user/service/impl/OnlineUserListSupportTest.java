@@ -56,6 +56,7 @@ class OnlineUserListSupportTest {
     /** 仅隔离外部存储和关系查询。 */
     @BeforeEach
     void setup() {
+        ReflectionTestUtils.setField(support, "blacklist", org.mockito.Mockito.mock(com.voice.user.service.UserBlacklistService.class));
         ReflectionTestUtils.setField(support, "accounts", accounts);
         ReflectionTestUtils.setField(support, "relations", relations);
         ReflectionTestUtils.setField(support, "countries", countries);

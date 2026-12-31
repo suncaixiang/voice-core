@@ -102,6 +102,8 @@ class RoomServiceImplTest {
 
     @BeforeEach
     void inject() {
+        ReflectionTestUtils.setField(service, "admission", org.mockito.Mockito.mock(RoomBlacklistStore.class));
+        ReflectionTestUtils.setField(service, "blacklist", org.mockito.Mockito.mock(com.voice.user.service.UserBlacklistService.class));
         ReflectionTestUtils.setField(service, "dissolveRequests", requests);
         ReflectionTestUtils.setField(service, "lifecycle", lifecycle);
         // 通过真实房间行锁入口和角色判断，模拟底层存储返回的会话与授权。
@@ -134,6 +136,7 @@ class RoomServiceImplTest {
         when(userSettings.defaultImage(ImageScene.AVATAR, "FEMALE")).thenReturn("admin/default.png");
         ReflectionTestUtils.setField(images, "settings", userSettings);
         var cards = new RoomCardSupport(resources, settings, snapshots, images, countries);
+        ReflectionTestUtils.setField(cards, "blacklist", mock(com.voice.user.service.UserBlacklistService.class));
         ReflectionTestUtils.setField(service, "cards", cards);
         ReflectionTestUtils.setField(service, "onlineRooms", new OnlineRoomListSupport(onlineIndex, rooms, cards));
         ReflectionTestUtils.setField(service, "backgrounds", gallery);
@@ -158,6 +161,24 @@ class RoomServiceImplTest {
         when(backgrounds.getEnabledByObjectKey(BACKGROUND_KEY)).thenReturn(catalog());
     }
 
+    /** 受限关系不能查询位置。目标在无权访问的房间时也不能跳转到其名下房。 */
+    @Test
+    void trackHidesBlockedTargetAndRestrictedDestination() {
+        var blocks = mock(com.voice.user.service.UserBlacklistService.class);
+        var admission = mock(RoomBlacklistStore.class);
+        ReflectionTestUtils.setField(service, "blacklist", blocks);
+        ReflectionTestUtils.setField(service, "admission", admission);
+        when(accounts.getByUserId("37261948")).thenReturn(owner(AccountType.REGULAR, AccountStatus.NORMAL));
+        when(blocks.restricted("87654321", "37261948")).thenReturn(true, false);
+        assertNull(service.track("87654321", "37261948"));
+        verify(snapshots, never()).currentRoomNo(anyString());
+        when(snapshots.currentRoomNo("37261948")).thenReturn("0123456");
+        when(rooms.active("0123456")).thenReturn(true);
+        when(admission.blocked("0123456", "87654321")).thenReturn(true);
+        assertNull(service.track("87654321", "37261948"));
+        verify(rooms, never()).getActiveRoomNoByOwner(anyString());
+    }
+
     /** 对方已确认进房时直接返回所在房间，游客同样可以作为查询目标。 */
     @Test
     void trackPrefersConfirmedRoom() {
@@ -165,7 +186,7 @@ class RoomServiceImplTest {
         when(snapshots.currentRoomNo("37261948")).thenReturn("0123456");
         when(rooms.active("0123456")).thenReturn(true);
 
-        assertEquals("0123456", service.track("37261948"));
+        assertEquals("0123456", service.track("87654321", "37261948"));
         verify(rooms, never()).getActiveRoomNoByOwner(anyString());
     }
 
@@ -176,10 +197,10 @@ class RoomServiceImplTest {
         when(snapshots.currentRoomNo("37261948")).thenReturn(null, "7654321", null);
         when(rooms.getActiveRoomNoByOwner("37261948")).thenReturn("0123456", "0123456", null);
 
-        assertEquals("0123456", service.track("37261948"));
-        assertEquals("0123456", service.track("37261948"));
+        assertEquals("0123456", service.track("87654321", "37261948"));
+        assertEquals("0123456", service.track("87654321", "37261948"));
         verify(rooms).active("7654321");
-        assertNull(service.track("37261948"));
+        assertNull(service.track("87654321", "37261948"));
     }
 
     /** 已注销或不存在的账号不能查询在房信息。 */
@@ -187,8 +208,8 @@ class RoomServiceImplTest {
     void trackRejectsMissingOrCancelledTarget() {
         when(accounts.getByUserId("37261948")).thenReturn(null, owner(AccountType.REGULAR, AccountStatus.CANCELLED));
 
-        assertEquals(ErrorCode.NOT_FOUND, assertThrows(BizException.class, () -> service.track("37261948")).errorCode());
-        assertEquals(ErrorCode.NOT_FOUND, assertThrows(BizException.class, () -> service.track("37261948")).errorCode());
+        assertEquals(ErrorCode.NOT_FOUND, assertThrows(BizException.class, () -> service.track("87654321", "37261948")).errorCode());
+        assertEquals(ErrorCode.NOT_FOUND, assertThrows(BizException.class, () -> service.track("87654321", "37261948")).errorCode());
         verify(snapshots, never()).currentRoomNo(anyString());
         verify(rooms, never()).getActiveRoomNoByOwner(anyString());
     }
@@ -200,7 +221,7 @@ class RoomServiceImplTest {
         when(snapshots.currentRoomNo("37261948")).thenThrow(new BizException(ErrorCode.ROOM_UNAVAILABLE));
 
         assertEquals(ErrorCode.ROOM_UNAVAILABLE,
-                assertThrows(BizException.class, () -> service.track("37261948")).errorCode());
+                assertThrows(BizException.class, () -> service.track("87654321", "37261948")).errorCode());
         verify(rooms, never()).getActiveRoomNoByOwner(anyString());
     }
 
@@ -217,11 +238,11 @@ class RoomServiceImplTest {
         // 起点心跳已经过期，第二间在数据库已解散，第三间只有一位未设置头像的成员。
         when(onlineIndex.onlineRooms("", "", 3)).thenReturn(List.of(new RoomOnlinePreview("0123456", 0, List.of()),
                 new RoomOnlinePreview("0321456", 1, List.of()), new RoomOnlinePreview("4829173", 1, List.of())));
-        when(rooms.listActiveByRoomNos(List.of("0321456", "4829173"))).thenReturn(List.of(first));
+        when(rooms.listActiveByRoomNos(null, List.of("0321456", "4829173"))).thenReturn(List.of(first));
         var extra = new RoomOnlinePreview("8234567", 1, List.of("53100000"));
         when(onlineIndex.onlineRooms("0123456", "4829173", 3)).thenReturn(List.of(
                 new RoomOnlinePreview("8123456", 2, List.of()), extra));
-        when(rooms.listActiveByRoomNos(List.of("8123456", "8234567"))).thenReturn(List.of(third, second));
+        when(rooms.listActiveByRoomNos(null, List.of("8123456", "8234567"))).thenReturn(List.of(third, second));
 
         var page = service.online(query);
         assertEquals(Set.of("4829173", "8123456"), Set.copyOf(page.items().stream().map(RoomView::getRoomNo).toList()));
@@ -229,7 +250,7 @@ class RoomServiceImplTest {
         verify(accounts, never()).listPublicAvatars(any());
         query.setCursor(page.nextCursor());
         when(onlineIndex.onlineRooms("0123456", "8123456", 3)).thenReturn(List.of(extra));
-        when(rooms.listActiveByRoomNos(List.of("8234567"))).thenReturn(List.of(third));
+        when(rooms.listActiveByRoomNos(null, List.of("8234567"))).thenReturn(List.of(third));
         var last = service.online(query);
         assertEquals(List.of("8234567"), last.items().stream().map(RoomView::getRoomNo).toList());
         assertNull(last.nextCursor());
@@ -250,11 +271,11 @@ class RoomServiceImplTest {
         }
         var empty = service.online(query);
         assertEquals(List.of(), empty.items());
-        verify(rooms, never()).listActiveByRoomNos(any());
+        verify(rooms, never()).listActiveByRoomNos(any(), any());
         query.setCursor(empty.nextCursor());
         when(onlineIndex.onlineRooms("1000000", "1000009", 2)).thenReturn(List.of(
                 new RoomOnlinePreview("4829173", 1, List.of())));
-        when(rooms.listActiveByRoomNos(List.of("4829173"))).thenReturn(List.of(room(11L, null)));
+        when(rooms.listActiveByRoomNos(null, List.of("4829173"))).thenReturn(List.of(room(11L, null)));
         var last = service.online(query);
         assertEquals("4829173", last.items().getFirst().getRoomNo());
         assertNull(last.nextCursor());
@@ -268,7 +289,7 @@ class RoomServiceImplTest {
         assertEquals(List.of(), empty.items());
         assertNull(empty.nextCursor());
         verify(onlineIndex).onlineRooms("", "", 21);
-        verify(rooms, never()).listActiveByRoomNos(any());
+        verify(rooms, never()).listActiveByRoomNos(any(), any());
         query.setCursor(CursorCodec.encode(LocalDateTime.of(2026, 12, 17, 10, 0), 1));
         assertEquals(ErrorCode.BAD_REQUEST, assertThrows(BizException.class, () -> service.online(query)).errorCode());
     }
@@ -639,7 +660,7 @@ class RoomServiceImplTest {
         passed.setRoomNo("0123456");
         when(snapshots.previews(List.of("4829173", "0123456"))).thenReturn(List.of(
                 new RoomOnlinePreview("0123456", 0, List.of()), new RoomOnlinePreview("4829173", 0, List.of())));
-        when(rooms.listBeforeId(null, null, 21)).thenReturn(List.of(pending, passed));
+        when(rooms.listBeforeId(null, null, null, 21)).thenReturn(List.of(pending, passed));
         var pendingImage = displayCover(MediaResourceStatus.REVIEWING);
         pendingImage.setObjectKey("pending-cover");
         when(resources.listCovers(any())).thenReturn(List.of(pendingImage, displayCover(MediaResourceStatus.PASSED)));
@@ -662,8 +683,8 @@ class RoomServiceImplTest {
         var first = room(8L, null);
         var next = room(3L, null);
         next.setRoomNo("0123456");
-        when(rooms.listBeforeId("SA", null, 2)).thenReturn(List.of(first, next));
-        when(rooms.listBeforeId("SA", 8L, 2)).thenReturn(List.of(next));
+        when(rooms.listBeforeId(null, "SA", null, 2)).thenReturn(List.of(first, next));
+        when(rooms.listBeforeId(null, "SA", 8L, 2)).thenReturn(List.of(next));
         when(snapshots.previews(List.of(first.getRoomNo()))).thenReturn(List.of(
                 new RoomOnlinePreview(first.getRoomNo(), 0, List.of())));
         when(snapshots.previews(List.of(next.getRoomNo()))).thenReturn(List.of(
@@ -686,7 +707,7 @@ class RoomServiceImplTest {
         var query = new RoomListQuery();
         query.setCountryCode("   ");
         assertEquals(List.of(), service.list(query).items());
-        verify(rooms).listBeforeId(null, null, 21);
+        verify(rooms).listBeforeId(null, null, null, 21);
         for (String code : List.of("A", "SAU", "S1", "中文")) {
             query.setCountryCode(code);
             assertEquals(ErrorCode.BAD_REQUEST, assertThrows(BizException.class, () -> service.list(query)).errorCode());
@@ -704,7 +725,7 @@ class RoomServiceImplTest {
         var missing = room(1L, null);
         missing.setRoomNo("0123457");
         missing.setCountryCode("EG");
-        when(rooms.listBeforeId(null, null, 21)).thenReturn(List.of(first, disabled, missing));
+        when(rooms.listBeforeId(null, null, null, 21)).thenReturn(List.of(first, disabled, missing));
         when(snapshots.previews(any())).thenReturn(List.of(
                 new RoomOnlinePreview(first.getRoomNo(), 0, List.of()),
                 new RoomOnlinePreview(disabled.getRoomNo(), 0, List.of()),
@@ -734,7 +755,7 @@ class RoomServiceImplTest {
         latest.setRoomNo("0123456");
         var extra = room(1L, null);
         extra.setRoomNo("8765432");
-        when(rooms.listBeforeId(null, null, 3)).thenReturn(List.of(latest, room(2L, null), extra));
+        when(rooms.listBeforeId(null, null, null, 3)).thenReturn(List.of(latest, room(2L, null), extra));
         // 快照和账号行均故意倒序返回，验证两级关联不依赖返回位置。
         when(snapshots.previews(List.of("0123456", "4829173"))).thenReturn(List.of(
                 new RoomOnlinePreview("4829173", 0, List.of()),
@@ -776,9 +797,9 @@ class RoomServiceImplTest {
 
     @Test
     void listDoesNotRequestDissolvedRooms() {
-        when(rooms.listBeforeId(null, null, 21)).thenReturn(List.of());
+        when(rooms.listBeforeId(null, null, null, 21)).thenReturn(List.of());
         service.list(new RoomListQuery());
-        verify(rooms).listBeforeId(null, null, 21);
+        verify(rooms).listBeforeId(null, null, null, 21);
         verify(countries, never()).enabled();
         verify(snapshots, never()).previews(any());
         verify(accounts, never()).listPublicAvatars(any());

@@ -512,6 +512,10 @@ class RoomMemberStoreTest {
             Mockito.when(tx.execute(Mockito.any())).thenAnswer(call ->
                     ((TransactionCallback<?>) call.getArgument(0)).doInTransaction(null));
             var cache = new RoomBlacklistStore();
+            var personal = Mockito.mock(com.voice.user.dao.UserBlacklistMapper.class);
+            room.setOwnerUserId("10000000");
+            Mockito.when(personal.targets("10000000")).thenReturn(List.of("88888003"));
+            ReflectionTestUtils.setField(cache, "personal", personal);
             ReflectionTestUtils.setField(cache, "redis", redis);
             ReflectionTestUtils.setField(cache, "blocks", blocks);
             ReflectionTestUtils.setField(cache, "rooms", rooms);
@@ -548,7 +552,19 @@ class RoomMemberStoreTest {
                     () -> members.sessionStore.verify(number, old)).errorCode());
             cache.requireAllowed(number, "88888002");
             Mockito.verify(blocks).users(number);
-            assertEquals(2, redis.getSet(RoomRedisKeys.BASE + number + ":blacklist").size());
+            assertEquals(3, redis.getSet(RoomRedisKeys.blacklist(number)).size());
+            assertEquals(ErrorCode.ROOM_PERMISSION_DENIED, assertThrows(BizException.class,
+                    () -> cache.requireAllowed(number, "88888003")).errorCode());
+            assertTrue(redis.getSet(RoomRedisKeys.blacklist(number)).contains(RoomRedisKeys.ownerBlock("88888003")));
+            var denied = new RoomSessionCommand(number, "88888003", "device", null, "GUEST", "NORMAL");
+            assertEquals(ErrorCode.ROOM_PERMISSION_DENIED, assertThrows(BizException.class,
+                    () -> members.sessionStore.join(number, denied, "new", "123", null)).errorCode());
+            // 已在房的成员在数据库提交后还未执行移除时，心跳和会话读取也不能放行。
+            redis.getSet(RoomRedisKeys.blacklist(number)).add(RoomRedisKeys.ownerBlock(user));
+            redis.getSet(RoomRedisKeys.blacklist(number)).remove(user);
+            assertFalse(members.sessionStore.heartbeat(number, user, "device"));
+            assertEquals(ErrorCode.ROOM_PERMISSION_DENIED, assertThrows(BizException.class,
+                    () -> members.sessionStore.verify(number, old)).errorCode());
             members.cleanupStore.close(number);
         } finally {
             redis.shutdown();
@@ -582,7 +598,7 @@ class RoomMemberStoreTest {
             }).when(tasks).insert(Mockito.any());
             var direct = new java.util.concurrent.CompletableFuture<String>();
             redis.getTopic(members.presence.pushChannel()).addListener(String.class, (channel, body) -> direct.complete(body));
-            removal.enqueue(number, user, members.snapshots.onlineSession(number, user));
+            removal.enqueue(number, user, members.snapshots.onlineSession(number, user), RoomEventType.ROOM_BLACKLISTED);
             String frame = direct.get(3, java.util.concurrent.TimeUnit.SECONDS);
             assertTrue(frame.startsWith(user + "|"));
             var payload = json.readTree(frame.substring(user.length() + 1));

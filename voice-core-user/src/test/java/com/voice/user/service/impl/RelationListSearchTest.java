@@ -51,7 +51,7 @@ class RelationListSearchTest {
         var sql = new JdbcTemplate(pool);
         sql.execute("CREATE TABLE user_account (user_id CHAR(8) PRIMARY KEY, nickname VARCHAR(64), status VARCHAR(16))");
         sql.execute("CREATE TABLE user_follow (id BIGINT AUTO_INCREMENT PRIMARY KEY, follower_id CHAR(8),"
-                + " following_id CHAR(8), created TIMESTAMP DEFAULT '2026-01-01 12:00:00')");
+                + " following_id CHAR(8), relation_status VARCHAR(16) DEFAULT 'ACTIVE', created TIMESTAMP DEFAULT '2026-01-01 12:00:00')");
         sql.update("""
                 INSERT INTO user_account VALUES
                   ('10000001','本人','NORMAL'), ('80123456','Nora','NORMAL'),

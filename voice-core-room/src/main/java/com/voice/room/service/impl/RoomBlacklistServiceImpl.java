@@ -1,15 +1,14 @@
 package com.voice.room.service.impl;
 
+import com.voice.room.enums.RoomEventType;
 import com.voice.common.api.CursorPages;
 import com.voice.common.api.PageResult;
 import com.voice.common.error.BizException;
 import com.voice.common.error.ErrorCode;
-import com.voice.room.dao.RoomAdminMapper;
 import com.voice.room.dao.RoomBlacklistMapper;
 import com.voice.room.dataobject.RoomBlacklistDO;
 import com.voice.room.dataobject.RoomInfoDO;
 import com.voice.room.enums.RoomOperationType;
-import com.voice.room.enums.RoomRole;
 import com.voice.room.model.command.RoomSessionCommand;
 import com.voice.room.model.view.RoomBlacklistView;
 import com.voice.room.service.RoomBlacklistService;
@@ -28,6 +27,9 @@ import java.util.Map;
  */
 @Service
 public class RoomBlacklistServiceImpl implements RoomBlacklistService {
+    /** 拉黑管理员同时撤权。 */
+    @Resource
+    private RoomBlockAdminRemoval adminRemoval;
     /** 原房间会话清理。 */
     @jakarta.annotation.Resource
     private RoomRemovalService removals;
@@ -37,21 +39,12 @@ public class RoomBlacklistServiceImpl implements RoomBlacklistService {
     /** 记录变更。 */
     @Resource
     private RoomOperationLogService history;
-    /** 角色变化随业务事务写入待办。 */
-    @Resource
-    private RoomEventPublisher publisher;
     /** 黑名单关系。 */
     @Resource
     private RoomBlacklistMapper blocks;
-    /** 管理员身份。 */
-    @Resource
-    private RoomAdminMapper admins;
     /** 在线状态和头像快照。 */
     @Resource
     private RoomSnapshots snapshots;
-    /** 房主和管理员缓存。 */
-    @Resource
-    private RoomRoleCache roleCache;
     /** 准入缓存。 */
     @Resource
     private RoomBlacklistStore cache;
@@ -75,7 +68,7 @@ public class RoomBlacklistServiceImpl implements RoomBlacklistService {
         if (!snapshots.online(room, user)) {
             throw new BizException(ErrorCode.TARGET_USER_UNAVAILABLE);
         }
-        revokeAdmin(row, actor, user);
+        adminRemoval.revoke(row, actor, user);
         blocks.add(room, user, actor);
         // 先让进房脚本等待缓存回填，再绑定当前会话。等待期间已切房时回滚本次变更。
         cache.invalidate(room);
@@ -83,22 +76,9 @@ public class RoomBlacklistServiceImpl implements RoomBlacklistService {
         if (sid == null) {
             throw new BizException(ErrorCode.TARGET_USER_UNAVAILABLE);
         }
-        removals.enqueue(room, user, sid);
+        removals.enqueue(room, user, sid, RoomEventType.ROOM_BLACKLISTED);
         history.record(row, actor, RoomOperationType.ADD_BLACKLIST,
                 null, Map.of("userId", user));
-    }
-
-    /** 只有房主可以拉黑管理员。撤权与拉黑必须一起提交。 */
-    private void revokeAdmin(RoomInfoDO row, String actor, String user) {
-        String room = row.getRoomNo();
-        if (!admins.isAdmin(room, user)) {
-            return;
-        }
-        RoomAccessPolicy.requireOwner(row, actor);
-        admins.remove(room, user);
-        roleCache.invalidateAdmins(room);
-        history.record(row, actor, RoomOperationType.REMOVE_ADMIN, Map.of("userId", user), null);
-        publisher.roleChanged(room, user, RoomRole.MEMBER);
     }
 
     /** 解除拉黑，不恢复管理员或原会话。 */
@@ -129,7 +109,7 @@ public class RoomBlacklistServiceImpl implements RoomBlacklistService {
         var items = page.stream().map(row -> {
             var profile = users.get(row.getUserId());
             return new RoomBlacklistView(row.getUserId(), profile == null ? null : profile.getNickname(),
-                    profile == null ? null : profile.getAvatarKey(), row.getOperatorUserId(), row.getCreated());
+                    profile == null ? null : profile.getAvatarKey());
         }).toList();
         return CursorPages.page(rows.size(), limit, page, RoomBlacklistDO::getCreated, RoomBlacklistDO::getId, items);
     }

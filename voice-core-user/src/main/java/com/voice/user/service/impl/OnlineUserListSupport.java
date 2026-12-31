@@ -1,5 +1,6 @@
 package com.voice.user.service.impl;
 
+import com.voice.user.service.UserBlacklistService;
 import com.voice.common.api.CursorPages;
 import com.voice.common.api.PageResult;
 import com.voice.common.error.BizException;
@@ -34,6 +35,10 @@ import java.util.stream.Collectors;
  */
 @Component
 public class OnlineUserListSupport {
+    /** 个人双向限制。 */
+    @jakarta.annotation.Resource
+    private UserBlacklistService blacklist;
+
     /** 失效连接集中出现时限制单次工作量，未读完的位置由下一页继续。 */
     private static final int MAX_BATCHES = 5;
     /** 沿用通用游标，时间位固定为纪元，数字位保存上线序号。 */
@@ -93,7 +98,9 @@ public class OnlineUserListSupport {
         if (ids.isEmpty()) {
             return Map.of();
         }
+        var restricted = blacklist.restrictedUsers(viewer, ids);
         return accounts.listOnlineProfiles(ids).stream()
+                .filter(row -> !restricted.contains(row.getUserId()))
                 .collect(Collectors.toMap(UserAccountDO::getUserId, Function.identity()));
     }
 

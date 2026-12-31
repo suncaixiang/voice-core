@@ -51,6 +51,7 @@ class ImAccountServiceImplTest {
     void captureTasks() {
         var tasks = org.mockito.Mockito.mock(com.voice.user.manager.CommittedTasks.class);
         when(tasks.registrationCapacity()).thenReturn(100);
+        ReflectionTestUtils.setField(service, "blacklist", org.mockito.Mockito.mock(com.voice.user.service.UserBlacklistService.class));
         org.springframework.test.util.ReflectionTestUtils.setField(service, "tasks", tasks);
         org.mockito.Mockito.doAnswer(call -> pending.add(call.getArgument(0)))
                 .when(tasks).register(org.mockito.ArgumentMatchers.any());
@@ -75,6 +76,10 @@ class ImAccountServiceImplTest {
         when(redis.getLock(any(String.class))).thenReturn(lock);
         when(lock.tryLock()).thenReturn(true);
         ReflectionTestUtils.setField(service, "redis", redis);
+        var restrictions = new ImBlacklistSync();
+        ReflectionTestUtils.setField(restrictions, "accounts", accounts);
+        ReflectionTestUtils.setField(restrictions, "blocks", mock(com.voice.user.dao.UserBlacklistMapper.class));
+        ReflectionTestUtils.setField(registration, "restrictions", restrictions);
         ReflectionTestUtils.setField(registration, "redis", redis);
         ReflectionTestUtils.setField(registration, "users", users);
         ReflectionTestUtils.setField(registration, "accounts", accounts);

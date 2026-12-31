@@ -1,5 +1,7 @@
 package com.voice.user.service.impl;
 
+import org.springframework.transaction.annotation.Isolation;
+import com.voice.user.service.UserBlacklistService;
 import com.voice.common.api.OffsetPage;
 import com.voice.common.api.PageResult;
 import com.voice.common.error.BizException;
@@ -38,6 +40,10 @@ import java.util.List;
  */
 @Service
 public class MomentServiceImpl implements MomentService {
+    /** 个人拉黑与双向互动权限。 */
+    @jakarta.annotation.Resource
+    private UserBlacklistService blacklist;
+
     /** 评论的新增、回复和删除。 */
     @Resource
     private MomentCommentWriter commentWriter;
@@ -133,6 +139,9 @@ public class MomentServiceImpl implements MomentService {
      */
     @Override
     public PageResult<MomentView> profile(String userId, MomentQuery query) {
+        if (blacklist.restricted(requireViewer(query), userId)) {
+            throw new BizException(ErrorCode.NOT_FOUND);
+        }
         UserAccountDO author = accounts.getByUserId(userId);
         if (author == null || AccountStatus.CANCELLED.matches(author.getStatus())) {
             throw new BizException(ErrorCode.NOT_FOUND, "用户不存在");
@@ -186,10 +195,11 @@ public class MomentServiceImpl implements MomentService {
      * 未删除动态才能点赞。已经赞过不再加计数。
      */
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void like(long id, String userId) {
-        visibleMoment(id, null);
         MomentChecks.requireOperator(accounts.getByUserId(userId));
+        var author = visibleMoment(id, null).getUserId();
+        blacklist.lockInteraction(userId, List.of(author));
         likeWriter.like(id, userId);
     }
 
@@ -207,7 +217,7 @@ public class MomentServiceImpl implements MomentService {
      * 回复一律挂在一级评论下。点的是某条回复时，parent 改成那条回复所属的一级评论。
      */
     @Override
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void addComment(CreateMomentCommentCommand command) {
         commentWriter.addComment(command);
     }

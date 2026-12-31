@@ -48,7 +48,7 @@ public interface UserImAccountMapper extends BaseMapper<UserImAccountDO> {
     /**
      * 远端注册成功后写 uuid。只改还没成功的行，避免并发互相覆盖。
      */
-    @Transactional(transactionManager = "userTransactionManager", propagation = Propagation.REQUIRES_NEW)
+    @Transactional(transactionManager = "userTransactionManager", propagation = Propagation.REQUIRED)
     @Update("""
             UPDATE user_im_account
             SET register_status = 'REGISTERED',

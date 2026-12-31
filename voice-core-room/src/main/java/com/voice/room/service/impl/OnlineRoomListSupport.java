@@ -68,7 +68,7 @@ class OnlineRoomListSupport {
         for (int batch = 0; batch < MAX_BATCHES; batch++) {
             List<RoomOnlinePreview> rows = onlineIndex.onlineRooms(start, after, limit);
             start = roundStart(start, rows);
-            Map<String, RoomInfoDO> active = activeRooms(rows);
+            Map<String, RoomInfoDO> active = activeRooms(rows, viewer);
             for (RoomOnlinePreview row : rows) {
                 RoomInfoDO room = active.get(row.roomNo());
                 if (room != null && page.size() == size) {
@@ -95,12 +95,12 @@ class OnlineRoomListSupport {
     }
 
     /** 只查有有效成员的房间，不能因没有可见头像就排除该房间。 */
-    private Map<String, RoomInfoDO> activeRooms(List<RoomOnlinePreview> rows) {
+    private Map<String, RoomInfoDO> activeRooms(List<RoomOnlinePreview> rows, String viewer) {
         var roomNos = rows.stream().filter(row -> row.onlineCount() > 0).map(RoomOnlinePreview::roomNo).toList();
         if (roomNos.isEmpty()) {
             return Map.of();
         }
-        return rooms.listActiveByRoomNos(roomNos).stream()
+        return rooms.listActiveByRoomNos(viewer, roomNos).stream()
                 .collect(Collectors.toMap(RoomInfoDO::getRoomNo, Function.identity()));
     }
 
