@@ -1,24 +1,30 @@
 package com.voice.room.service.impl;
 
-import jakarta.annotation.Resource;
-import org.springframework.stereotype.Service;
+import com.voice.common.error.BizException;
+import com.voice.common.error.ErrorCode;
+import com.voice.common.text.AppClock;
+import com.voice.common.transaction.AfterCommit;
+import com.voice.infrastructure.redis.RedisScripts;
+import com.voice.infrastructure.redis.RoomRedisKeys;
 import com.voice.room.dao.RoomEventTaskMapper;
 import com.voice.room.dataobject.RoomEventTaskDO;
 import com.voice.room.enums.RoomEventType;
+import com.voice.room.enums.RoomMemberOp;
+import com.voice.room.enums.RoomMemberReply;
 import com.voice.room.enums.RoomRole;
 import com.voice.room.model.RoomRevocationReady;
-import com.voice.common.transaction.AfterCommit;
-import com.voice.common.text.AppClock;
-import com.voice.infrastructure.redis.RedisScripts;
-import com.voice.infrastructure.redis.RoomRedisKeys;
+import com.voice.room.model.command.RoomSessionCommand;
 import com.voice.user.service.UserPresenceService;
+import jakarta.annotation.Resource;
 import org.redisson.api.RedissonClient;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.core.task.TaskExecutor;
+import org.springframework.stereotype.Service;
+
 import java.util.List;
 
 /**
- * 只清理拉黑时的房间会话，解除关系和补偿不会影响后续会话。
+ * 踢出或拉黑时只清理指定房间会话，避免误伤后续会话。
  *
  * @author scx
  */
@@ -42,6 +48,19 @@ public class RoomRemovalService {
     private TaskExecutor worker;
     /** 在同一脚本中复核房间和原会话、移除成员并广播。 */
     private static final String BLOCK = RedisScripts.load("room/blacklist.lua");
+
+    /** 冷却与退房同时生效，只有脚本成功移除原会话才触发即时撤权。 */
+    void kick(RoomSessionCommand operator, String target, String sid) {
+        String direct = presence.pushChannel();
+        String task = RoomScripts.run(redis, RoomMemberOp.KICK, RoomRedisKeys.channel(direct), operator.roomNo(),
+                operator.userId(), operator.loginSessionId(), operator.sessionId(), target, sid, direct,
+                RoomEventType.ROOM_KICKED.name());
+        // 等待期间操作人也可能切房，不能继续使用入口校验过的身份。
+        if (RoomMemberReply.INVALID.matches(task)) {
+            throw new BizException(ErrorCode.ROOM_SESSION_EXPIRED);
+        }
+        events.publishEvent(new RoomRevocationReady(task));
+    }
 
     /** 在拉黑事务内登记原会话摘要，禁止将用户原始凭证写入任务。 */
     void enqueue(String room, String user, String sid, RoomEventType type) {

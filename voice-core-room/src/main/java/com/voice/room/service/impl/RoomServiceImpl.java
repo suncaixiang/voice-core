@@ -26,6 +26,7 @@ import com.voice.room.enums.RoomAccessType;
 import com.voice.room.enums.RoomStatus;
 import com.voice.room.model.RoomAdminQuery;
 import com.voice.room.model.RoomListQuery;
+import com.voice.room.model.RoomOwnership;
 import com.voice.room.model.RoomView;
 import com.voice.room.model.command.CreateRoomCommand;
 import com.voice.room.service.RoomService;
@@ -141,6 +142,17 @@ public class RoomServiceImpl implements RoomService {
         return java.util.Map.of(RoomInfoField.ROOM_NAME.getField(), row.getRoomName(), "ownerUserId", row.getOwnerUserId());
     }
 
+    /** 已解散的记录仍占用首次建房资格，不向客户端展示旧房间资料。 */
+    @Override
+    public RoomOwnership mine(String ownerUserId) {
+        RoomInfoDO row = rooms.getByOwner(ownerUserId);
+        if (row == null) {
+            return new RoomOwnership(false, null);
+        }
+        RoomView room = RoomStatus.ACTIVE.matches(row.getStatus()) ? detailView(row, ownerUserId) : null;
+        return new RoomOwnership(true, room);
+    }
+
     /** 个人主页只查询目标房间号，密码和黑名单由实际进房时校验。 */
     @Override
     public String track(String viewer, String userId) {
@@ -171,29 +183,34 @@ public class RoomServiceImpl implements RoomService {
         if (admission.blocked(roomNo, viewerId)) {
             throw new BizException(ErrorCode.NOT_FOUND);
         }
-        // 复用客户端封面审核规则，基础资料查询不依赖在房成员快照。
-        RoomView view = RoomViews.forApp(resources, settings, List.of(row), viewerId).getFirst();
-        // 申请信息仅在房主详情显示，列表和普通访客不读取申请表。
-        if (row.getOwnerUserId().equals(viewerId)) {
-            fillDissolveStatus(view);
+        RoomView view = detailView(row, viewerId);
+        if (view == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "房间不存在");
         }
         return view;
     }
 
-    /** 房主只看最新一条申请，拒绝后清除倒计时。 */
-    private void fillDissolveStatus(RoomView view) {
+    /** 两个详情入口共用封面可见性和房主申请信息，查询期间已解散时返回空。 */
+    private RoomView detailView(RoomInfoDO row, String viewerId) {
+        RoomView view = RoomViews.forApp(resources, settings, List.of(row), viewerId).getFirst();
+        // 只有房主能查看最新解散申请。
+        if (!row.getOwnerUserId().equals(viewerId)) {
+            return view;
+        }
         var latest = dissolveRequests.latest(view.getRoomNo());
         if (latest == null) {
-            return;
+            return view;
         }
         view.setDissolveReviewStatus(latest.getReviewStatus());
-        view.setDissolveExpireTime(switch (latest.getReviewStatus()) {
-            case PENDING -> latest.getExpireTime();
-            case REJECTED -> null;
+        return switch (latest.getReviewStatus()) {
+            case PENDING -> {
+                view.setDissolveExpireTime(latest.getExpireTime());
+                yield view;
+            }
+            case REJECTED -> view;
             // 读取房间与读取申请之间可能已正式解散。
-            case APPROVED, AUTO_APPROVED, ADMIN_DISSOLVED, OWNER_CANCELLED ->
-                    throw new BizException(ErrorCode.NOT_FOUND, "房间不存在");
-        });
+            case APPROVED, AUTO_APPROVED, ADMIN_DISSOLVED, OWNER_CANCELLED -> null;
+        };
     }
 
     /**

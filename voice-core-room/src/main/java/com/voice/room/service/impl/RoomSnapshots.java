@@ -75,7 +75,7 @@ class RoomSnapshots {
         return onlineSession(roomNo, targetUserId) != null;
     }
 
-    /** 拉黑仅清理此刻确认在本房的会话，补偿不能误伤新会话。 */
+    /** 踢出和拉黑只清理此刻确认在本房的会话，防止误伤新会话。 */
     String onlineSession(String roomNo, String targetUserId) {
         try {
             return readSession(roomNo, targetUserId);

@@ -8,6 +8,8 @@ import com.voice.user.dao.UserAccountMapper;
 import com.voice.user.dao.UserBlacklistMapper;
 import com.voice.user.dao.UserFollowMapper;
 import com.voice.user.dao.UserFriendMapper;
+import com.voice.user.dao.UserMomentCommentMapper;
+import com.voice.user.dao.UserMomentLikeMapper;
 import com.voice.user.dao.UserMomentMapper;
 import com.voice.user.dao.UserStatisticsMapper;
 import com.voice.user.enums.UserRelationStatus;
@@ -65,6 +67,8 @@ class UserBlacklistServiceTest {
     private UserFriendMapper friends;
     /** 验证好友动态与名单使用同一份关系。 */
     private UserMomentMapper moments;
+    /** 拉黑与动态查询共用本次测试的业务库。 */
+    private SqlSessionTemplate session;
     /** 模拟代理事务。 */
     private TransactionTemplate tx;
 
@@ -85,17 +89,19 @@ class UserBlacklistServiceTest {
         sql.update("INSERT INTO user_follow(follower_id,following_id) VALUES (?,?),(?,?)", FIRST, SECOND, SECOND, FIRST);
         sql.update("UPDATE user_follow SET created = '2026-01-02 10:00:00' WHERE follower_id=?", FIRST);
         sql.update("UPDATE user_follow SET created = '2026-01-01 10:00:00' WHERE follower_id=?", SECOND);
-        sql.execute("CREATE TABLE user_moment(id BIGINT PRIMARY KEY, user_id CHAR(8), status VARCHAR)");
-        sql.update("INSERT INTO user_moment VALUES (1,?,'COMPLETED'),(2,?,'PENDING'),(3,?,'COMPLETED'),(4,?,'COMPLETED')",
+        sql.execute("CREATE TABLE user_moment(id BIGINT PRIMARY KEY, user_id CHAR(8), status VARCHAR, "
+                + "like_count INT DEFAULT 0, comment_count INT DEFAULT 0)");
+        sql.update("INSERT INTO user_moment(id,user_id,status) VALUES (1,?,'COMPLETED'),(2,?,'PENDING'),(3,?,'COMPLETED'),(4,?,'COMPLETED')",
                 SECOND, SECOND, GUEST, SECOND);
         FriendTestDatabase.migrate(pool);
         var config = new MybatisConfiguration(new Environment("test", new SpringManagedTransactionFactory(), pool));
         config.setMapUnderscoreToCamelCase(true);
         for (var type : List.of(UserAccountMapper.class, UserFollowMapper.class, UserBlacklistMapper.class,
-                UserFriendMapper.class, UserMomentMapper.class, UserStatisticsMapper.class)) {
+                UserFriendMapper.class, UserMomentMapper.class, UserMomentCommentMapper.class, UserMomentLikeMapper.class,
+                UserStatisticsMapper.class)) {
             config.addMapper(type);
         }
-        var session = new SqlSessionTemplate(new MybatisSqlSessionFactoryBuilder().build(config));
+        session = new SqlSessionTemplate(new MybatisSqlSessionFactoryBuilder().build(config));
         follows = session.getMapper(UserFollowMapper.class);
         friends = session.getMapper(UserFriendMapper.class);
         moments = session.getMapper(UserMomentMapper.class);
@@ -112,6 +118,54 @@ class UserBlacklistServiceTest {
     @AfterEach
     void close() {
         pool.close();
+    }
+
+    /** 拉黑双方在对方动态下的历史评论、回复和点赞继续展示，计数不随关系变化。 */
+    @Test
+    void keepsBothUsersPreviousCommentsAndLikes() {
+        // 动态 1 属于被拉黑人，动态 5 属于操作人。双方都曾给对方点赞、留言并收到回复。
+        sql.update("INSERT INTO user_moment(id,user_id,status,like_count,comment_count) VALUES (5,?,'COMPLETED',1,2)", FIRST);
+        sql.update("UPDATE user_moment SET like_count=1, comment_count=2 WHERE id=1");
+        sql.execute("CREATE TABLE user_moment_like(id BIGINT PRIMARY KEY, moment_id BIGINT, user_id CHAR(8), "
+                + "created TIMESTAMP DEFAULT CURRENT_TIMESTAMP)");
+        sql.update("INSERT INTO user_moment_like(id,moment_id,user_id) VALUES (1,1,?),(2,5,?)", FIRST, SECOND);
+        sql.execute("CREATE TABLE user_moment_comment(id BIGINT PRIMARY KEY, moment_id BIGINT, user_id CHAR(8), "
+                + "content VARCHAR, parent_id BIGINT, reply_to_user_id CHAR(8), status VARCHAR, created TIMESTAMP DEFAULT CURRENT_TIMESTAMP)");
+        sql.update("""
+                INSERT INTO user_moment_comment(id,moment_id,user_id,content,parent_id,reply_to_user_id,status) VALUES
+                  (11,1,?,'留言',NULL,NULL,'NORMAL'), (12,1,?,'回复',11,?,'NORMAL'),
+                  (51,5,?,'留言',NULL,NULL,'NORMAL'), (52,5,?,'回复',51,?,'NORMAL')
+                """, FIRST, SECOND, FIRST, SECOND, FIRST, SECOND);
+        tx.executeWithoutResult(t -> service.add(FIRST, SECOND));
+
+        // 拉黑限制双方新增互动，公开动态的历史展示仍使用原作者和回复对象。
+        var rows = new MomentRowSupport();
+        ReflectionTestUtils.setField(rows, "accounts", session.getMapper(UserAccountMapper.class));
+        var views = new MomentViewSupport();
+        ReflectionTestUtils.setField(views, "rows", rows);
+        ReflectionTestUtils.setField(views, "comments", session.getMapper(UserMomentCommentMapper.class));
+        ReflectionTestUtils.setField(views, "likes", session.getMapper(UserMomentLikeMapper.class));
+        assertHistory(views, 1L, SECOND, FIRST);
+        assertHistory(views, 5L, FIRST, SECOND);
+    }
+
+    /** 分别从动态作者和互动人的视角核对名单、已赞状态及评论内容。 */
+    private void assertHistory(MomentViewSupport views, long momentId, String author, String viewer) {
+        assertTrue(service.restricted(viewer, author));
+        var post = moments.listSquare(momentId + 1, 1).getFirst();
+        assertEquals(momentId, post.getId());
+        assertEquals(1, post.getLikeCount());
+        assertEquals(2, post.getCommentCount());
+        assertTrue(views.liked(viewer, momentId));
+        assertEquals(viewer, views.pageLikes(momentId, null, 10).items().getFirst().userId());
+        var comments = views.pageComments(momentId, null, 10).items();
+        assertEquals(2, comments.size());
+        assertEquals(author, comments.getFirst().getUserId());
+        assertEquals("回复", comments.getFirst().getContent());
+        assertEquals(viewer, comments.getFirst().getReplyToUserId());
+        assertEquals(comments.getLast().getId(), comments.getFirst().getParentId());
+        assertEquals(viewer, comments.getLast().getUserId());
+        assertEquals("留言", comments.getLast().getContent());
     }
 
     /** 相反方向并发拉黑只扣一次，重复解除也不能提前恢复。 */

@@ -49,8 +49,10 @@ import java.util.List;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -526,6 +528,48 @@ class RoomServiceImplTest {
         verify(requests, never()).insert(any());
         verify(rooms, never()).dissolve(anyString(), any());
         verify(lifecycle, never()).close(anyString());
+    }
+
+    /** 没有建房记录时不能把正在访问的房间当成自己的房间。 */
+    @Test
+    void mineWithoutHistorySkipsMembershipAndDetail() {
+        var mine = service.mine("37261948");
+        assertFalse(mine.hasCreated());
+        assertNull(mine.room());
+        verify(snapshots, never()).currentRoomNo(any());
+        verify(resources, never()).listCovers(any());
+        verify(requests, never()).latest(any());
+    }
+
+    /** 房主可查看自己的待审封面和解散申请，查询期间解散则只返回建房记录。 */
+    @Test
+    void mineUsesOwnerDetailUntilDissolution() {
+        var row = room(11L, COVER_KEY);
+        String owner = row.getOwnerUserId();
+        when(rooms.getByOwner(owner)).thenReturn(row);
+        var cover = displayCover(MediaResourceStatus.REVIEWING);
+        cover.setSubmitter(owner);
+        when(resources.listCovers(List.of(COVER_KEY))).thenReturn(List.of(cover));
+        var request = new RoomDissolveRequestDO();
+        request.setReviewStatus(RoomDissolveReviewStatus.PENDING);
+        request.setExpireTime(LocalDateTime.of(2026, 12, 21, 10, 0));
+        when(requests.latest(row.getRoomNo())).thenReturn(request);
+
+        var mine = service.mine(owner);
+        assertTrue(mine.hasCreated());
+        var detail = mine.room();
+        assertEquals(row.getRoomNo(), detail.getRoomNo());
+        assertEquals(COVER_KEY, detail.getDetailCoverKey());
+        assertEquals("PENDING", detail.getCoverReviewStatus().name());
+        assertEquals(RoomDissolveReviewStatus.PENDING, detail.getDissolveReviewStatus());
+        assertEquals(request.getExpireTime(), detail.getDissolveExpireTime());
+        detail.setRoomName("changed");
+        assertEquals(row.getRoomName(), mine.room().getRoomName());
+        request.setReviewStatus(RoomDissolveReviewStatus.APPROVED);
+        var closed = service.mine(owner);
+        assertTrue(closed.hasCreated());
+        assertNull(closed.room());
+        verify(snapshots, never()).currentRoomNo(any());
     }
 
     /** 详情只向房主返回当前申请，拒绝后不再显示到期时间。 */

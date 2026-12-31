@@ -43,6 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -290,6 +291,23 @@ class RoomDissolveServiceImplTest {
         assertEquals(63L, row.getReviewerId());
         assertEquals(row.getReviewStatus().getSystemRemark(), row.getReviewRemark());
         assertClosed("ADMIN");
+    }
+
+    /** 按房主隔离建房记录，解散后保留历史，运营代建后优先返回有效房间。 */
+    @Test
+    void ownershipKeepsHistoryAndPrefersActiveRoom() {
+        assertNull(info.getByOwner("87654321"));
+        apply();
+        assertEquals(OWNER.roomNo(), info.getByOwner(OWNER.userId()).getRoomNo());
+        review(requests.pendingId(OWNER.roomNo()), APPROVED);
+        var dissolved = rooms.mine(OWNER.userId());
+        assertTrue(dissolved.hasCreated());
+        assertNull(dissolved.room());
+
+        // 即使存在主键更大的历史记录，也不能遮住有效的代建房间。
+        sql.update("INSERT INTO room_info(id,room_no,owner_user_id,room_name,status) "
+                + "VALUES (2,'0123457',?,'New','ACTIVE'),(3,'0123458',?,'Old','DISSOLVED')", OWNER.userId(), OWNER.userId());
+        assertEquals("0123457", info.getByOwner(OWNER.userId()).getRoomNo());
     }
 
     /** Track 回退时保留待审房间，解散后只可查到运营重新创建的房间。 */

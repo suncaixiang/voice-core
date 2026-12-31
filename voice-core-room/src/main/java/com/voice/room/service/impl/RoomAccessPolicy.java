@@ -115,6 +115,22 @@ class RoomAccessPolicy {
         return room;
     }
 
+    /** 持有房间行锁时复核踢出范围，绑定目标当前已确认的房间会话。 */
+    String requireKickSession(RoomInfoDO room, String actor, String target) {
+        String number = room.getRoomNo();
+        String owner = room.getOwnerUserId();
+        // 管理员不能相互踢出。听众、麦上成员和游客均按实际管理关系判断。
+        if (actor.equals(target) || owner.equals(target)
+                || (!owner.equals(actor) && relations.isAdmin(number, target))) {
+            throw new BizException(ErrorCode.ROOM_PERMISSION_DENIED);
+        }
+        String sid = snapshots.onlineSession(number, target);
+        if (sid == null) {
+            throw new BizException(ErrorCode.TARGET_USER_UNAVAILABLE);
+        }
+        return sid;
+    }
+
     /** 房主不能通过授权或撤权改变自己的角色。 */
     void requireAdminChange(RoomInfoDO room, String owner, String target) {
         requireOwner(room, owner);

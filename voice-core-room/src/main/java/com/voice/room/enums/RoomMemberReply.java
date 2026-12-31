@@ -2,6 +2,7 @@ package com.voice.room.enums;
 
 import com.voice.common.error.BizException;
 import com.voice.common.error.ErrorCode;
+import com.voice.room.error.RoomKickException;
 import com.voice.room.error.RoomPasswordException;
 
 /**
@@ -21,8 +22,9 @@ public enum RoomMemberReply {
     /** 无业务数据的成功。 */
     OK("ok");
 
-    /** 固定准入拒绝码，密码错误另外解析剩余次数。 */
+    /** 固定拒绝码，带剩余次数或时间的结果单独解析。 */
     private static final java.util.Map<String, ErrorCode> REFUSALS = java.util.Map.of(
+            "target-unavailable", ErrorCode.TARGET_USER_UNAVAILABLE,
             "blacklisted", ErrorCode.ROOM_BLACKLISTED, DENIED.code, ErrorCode.ROOM_PERMISSION_DENIED,
             CLOSED.code, ErrorCode.NOT_FOUND);
 
@@ -49,6 +51,10 @@ public enum RoomMemberReply {
         ErrorCode failure = REFUSALS.get(result);
         if (failure != null) {
             throw new BizException(failure);
+        }
+        // 被踢后的禁入独立于房间密码，管理员免密也需等待冷却。
+        if (result.startsWith("kicked:")) {
+            throw new RoomKickException(Integer.parseInt(result.substring("kicked:".length())));
         }
         return checkPasswordResult(result);
     }

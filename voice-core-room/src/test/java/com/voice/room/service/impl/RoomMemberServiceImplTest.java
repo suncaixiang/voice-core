@@ -6,6 +6,7 @@ import com.voice.room.service.RoomSettingService;
 import com.voice.common.error.ErrorCode;
 import com.voice.common.error.BizException;
 import com.voice.room.dao.RoomAdminMapper;
+import com.voice.room.enums.RoomOperationType;
 import com.voice.room.enums.RoomRole;
 import com.voice.room.model.RoomMemberListView;
 import com.voice.room.model.RoomMemberPageView;
@@ -52,6 +53,10 @@ class RoomMemberServiceImplTest {
     /** 模拟数据库中的房间设置。 */
     private final RoomSetting defaults = new RoomSetting();
     private final RoomMemberServiceImpl service = new RoomMemberServiceImpl();
+    /** 校验只对指定的在线会话执行踢出操作。 */
+    private final RoomRemovalService removals = mock(RoomRemovalService.class);
+    /** 房间操作记录不得暴露会话编号。 */
+    private final RoomOperationLogService history = mock(RoomOperationLogService.class);
     private final RoomSessionServiceImpl sessions = new RoomSessionServiceImpl();
     private final RoomPasswordServiceImpl passwordService = new RoomPasswordServiceImpl();
     /** 核对事务内登记的角色事件。 */
@@ -113,6 +118,9 @@ class RoomMemberServiceImplTest {
         ReflectionTestUtils.setField(sessions, "snapshot", snapshot);
         ReflectionTestUtils.setField(admins, "snapshot", snapshot);
         ReflectionTestUtils.setField(service, "snapshot", snapshot);
+        ReflectionTestUtils.setField(service, "access", access);
+        ReflectionTestUtils.setField(service, "removals", removals);
+        ReflectionTestUtils.setField(service, "history", history);
         ReflectionTestUtils.setField(sessions, "rooms", rooms);
         ReflectionTestUtils.setField(passwordService, "rooms", rooms);
         ReflectionTestUtils.setField(lifecycle, "rooms", rooms);
@@ -141,6 +149,67 @@ class RoomMemberServiceImplTest {
         room.setStatus("ACTIVE");
         room.setAccessType("OPEN");
         when(rooms.lock("1234567")).thenReturn(room);
+    }
+
+    /** 房主可踢出管理员，保留任命和角色缓存，不允许踢自己或离房目标。 */
+    @Test
+    void ownerCanKickAdminWithoutRevokingRole() {
+        var owner = operator("10000000");
+        String target = "20000000";
+        when(relations.isAdmin(owner.roomNo(), target)).thenReturn(true);
+        when(snapshots.onlineSession(owner.roomNo(), target)).thenReturn("original", (String) null);
+        service.kick(owner, target);
+        verify(removals).kick(owner, target, "original");
+        verify(history).record(rooms.lock(owner.roomNo()), owner.userId(), RoomOperationType.KICK,
+                null, java.util.Map.of("userId", target));
+        assertEquals(ErrorCode.ROOM_PERMISSION_DENIED, assertThrows(BizException.class,
+                () -> service.kick(owner, owner.userId())).errorCode());
+        assertEquals(ErrorCode.TARGET_USER_UNAVAILABLE, assertThrows(BizException.class,
+                () -> service.kick(owner, target)).errorCode());
+        verify(relations, never()).remove(any(), any());
+        org.mockito.Mockito.verifyNoMoreInteractions(removals, history);
+        org.mockito.Mockito.verifyNoInteractions(roleCache, publisher);
+    }
+
+    /** 管理员权限按锁内数据库结果复核，普通成员与游客无需额外的正式账号资格。 */
+    @Test
+    void adminCanOnlyKickNonManagersWhileAuthorized() {
+        var admin = operator("20000000");
+        String room = admin.roomNo();
+        when(sessionStore.verify(room, admin)).thenReturn(new com.voice.room.model.RoomSessionView(
+                room, admin.sessionId(), RoomRole.ADMIN, true, 3, 1, 1, null, null, null, null));
+        when(relations.isAdmin(room, admin.userId())).thenReturn(true);
+        when(relations.isAdmin(room, "20000001")).thenReturn(true);
+        for (String id : List.of("10000000", "20000001", admin.userId())) {
+            assertEquals(ErrorCode.ROOM_PERMISSION_DENIED, assertThrows(BizException.class,
+                    () -> service.kick(admin, id)).errorCode());
+        }
+        org.mockito.Mockito.verifyNoInteractions(removals, history);
+        when(snapshots.onlineSession(room, "30000000")).thenReturn("guest");
+        service.kick(admin, "30000000");
+        verify(removals).kick(admin, "30000000", "guest");
+        // 会话里仍是管理员，等待行锁期间数据库已撤权。
+        when(relations.isAdmin(room, admin.userId())).thenReturn(false);
+        assertEquals(ErrorCode.ROOM_PERMISSION_DENIED, assertThrows(BizException.class,
+                () -> service.kick(admin, "30000000")).errorCode());
+        org.mockito.Mockito.verifyNoMoreInteractions(removals);
+        org.mockito.Mockito.verifyNoInteractions(accounts);
+    }
+
+    /** 即使绕过 HTTP 拦截器，普通成员和带有旧管理角色的游客也不能踢人。 */
+    @Test
+    void kickRequiresRegularManagerInCore() {
+        var member = operator("30000000");
+        var guest = new RoomSessionCommand("1234567", "10000000", "login", "sid", "GUEST", "NORMAL");
+        when(sessionStore.verify(member.roomNo(), member)).thenReturn(new com.voice.room.model.RoomSessionView(
+                member.roomNo(), member.sessionId(), RoomRole.MEMBER, true, 3, 1, 1, null, null, null, null));
+        when(sessionStore.verify(guest.roomNo(), guest)).thenReturn(new com.voice.room.model.RoomSessionView(
+                guest.roomNo(), guest.sessionId(), RoomRole.OWNER, true, 3, 1, 1, null, null, null, null));
+        for (var actor : List.of(member, guest)) {
+            assertEquals(ErrorCode.ROOM_PERMISSION_DENIED, assertThrows(BizException.class,
+                    () -> service.kick(actor, "40000000")).errorCode());
+        }
+        org.mockito.Mockito.verifyNoInteractions(snapshots, removals, history);
     }
 
     /** 房主设置密码时保留前导零，摘要绑定房间。 */

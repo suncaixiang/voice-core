@@ -97,6 +97,8 @@
 | `<r>:closed` | String | 解散时通过 SETNX 写入 1，阻止进房、续期和重复广播。房间号不复用，保留标记 |
 | `<r>:admins` | Set | 管理员用户号和 ready 标记。授权变更时原子删除集合并递增 `memberVersion`。回填不推进版本，空名单保留标记 |
 | `<r>:blacklist` | Set | 拉黑用户号和 ready 标记，30 分钟过期。拉黑、解除后失效，同房冷读在本机合并，锁房复核后原子回填名单、标记及 TTL，按用户判断 |
+| `<r>:kick:<u>:count` | 整数 | 本房当日被踢次数，按 Redis 时间计算到 UTC+3 次日零点的 TTL |
+| `<r>:kick:<u>:lock` | String | 前三次分别禁入 3 分钟、30 分钟和 3 小时，均以 UTC+3 次日零点为截止上限。第四次起禁入至该零点 |
 | `<r>:publish` | RLock | 同房间串行发布最新资料及角色变更，互斥期间未发出的任务保留重试 |
 | `user:<u>` | Hash | 当前房间、登录编号、房间会话、RTC 编号、确认时间、验密通过标记。退出、切房、超时、解散时回收 |
 | `user:<u>:join:<login>:<requestId>` | String | 同一登录下的进房请求幂等，默认 300 秒 |
@@ -117,6 +119,7 @@
 - 部署时同步切换处理房间和心跳的实例。旧版与新版的准入方式和解散标记存储位置不同，避免混跑。切换前完成进行中的解散清理，旧房间信息哈希不会由新版自动删除。
 - 申请和确认在准入脚本内复核黑名单。已确认会话与黑名单在同一 Redisson 原子批次读取。房间心跳遇到名单缓存缺失会先回填，已拉黑的会话不再续期。
 - 拉黑提交后按原房间会话强制离开，发送定向 `ROOM_BLACKLISTED`。对应的 RTC 撤权任务优先领取，失败交给原撤权队列。解除拉黑先完成原会话清理。
+- 踢出时在同一脚本内复核操作人和目标会话、累计次数、设置禁入时间并清理目标，定向发送 `ROOM_KICKED`。申请、确认先检查冷却剩余时间，拒绝时不增加密码错误次数、不退出当前房间。原会话被清理后不可续签或续期。
 - 资料和角色任务共用 15 秒数据库领取租约，按任务 ID 与本轮租约截止时间完成。角色广播核对最新管理员集合，忽略反向变更。通知重试只影响广播版本。
 - 房间资料事件只推送发生变化的公开字段及新值。房内仍有人但 Redis 返回零订阅者时保留任务重试。WS 恢复订阅后向相关连接发送 `ROOM_SYNC_REQUIRED`，提醒客户端重新查询当前房间及详情和名单。
 - 申请进房先核对身份、验密结果和尝试次数。房主、管理员免密。会话通过 `passwordVerified` 记录已验密，改密不影响本次确认。待确认期间不计入成员数，确认后写入成员、排序、有效期和在线房间索引并广播。
@@ -142,7 +145,7 @@
 | 默认频道 | 发布方 | 消费方及处理 |
 |---|---|---|
 | `{presence}:kick` | 登录失效清理脚本 | [PresenceKickListener](../../voice-websocket/src/main/java/com/voice/websocket/presence/PresenceKickListener.java) 按用户和旧登录编号关闭对应连接 |
-| `{presence}:push` | [BizOutboxPublisherImpl](../voice-core-user/src/main/java/com/voice/user/service/impl/BizOutboxPublisherImpl.java) 经在线服务发布 | [PresencePushListener](../../voice-websocket/src/main/java/com/voice/websocket/presence/PresencePushListener.java) 向目标用户的本机连接推送 |
+| `{presence}:push` | [BizOutboxPublisherImpl](../voice-core-user/src/main/java/com/voice/user/service/impl/BizOutboxPublisherImpl.java) 经在线服务发布，以及房间踢出、拉黑退房脚本 | [PresencePushListener](../../voice-websocket/src/main/java/com/voice/websocket/presence/PresencePushListener.java) 向目标用户的本机连接推送 |
 | `{presence}:push:room` | 进退房、角色变更、资料、拉黑及解散脚本 | [PresenceRoomListener](../../voice-websocket/src/main/java/com/voice/websocket/presence/PresenceRoomListener.java) 按房间和事件版本广播。版本跳跃时仅校准该房间的 Redis 成员和本机路由，重新订阅时由 [RoomRouteSynchronizer](../../voice-websocket/src/main/java/com/voice/websocket/presence/RoomRouteSynchronizer.java) 读取房间用户索引恢复路由 |
 
 业务 Outbox 在数据库保存待发布记录，事务提交后投递，失败可重试。发布成功只能说明发布动作完成，不能确认终端收到。频道不保存可重放的消息历史，房间路由恢复也不会补发全部历史事件。

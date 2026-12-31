@@ -16,7 +16,9 @@ import com.voice.infrastructure.config.RedisConfig;
 import com.voice.infrastructure.redis.RoomRedisKeys;
 import com.voice.room.dataobject.RoomInfoDO;
 import com.voice.room.enums.RoomEventType;
+import com.voice.room.enums.RoomMemberOp;
 import com.voice.room.enums.RoomRole;
+import com.voice.room.error.RoomKickException;
 import com.voice.room.model.RoomMemberListView;
 import com.voice.room.model.RoomSessionView;
 import com.voice.room.model.command.RoomSessionCommand;
@@ -571,6 +573,247 @@ class RoomMemberStoreTest {
         }
     }
 
+    /** 用真实频道和撤权队列验证踢出时的私信、广播和会话隔离。 */
+    @Test
+    @EnabledIfSystemProperty(named = "voice.test.redis.port", matches = "[0-9]+")
+    void concurrentKickRemovesGuestOnce() throws Exception {
+        var redis = localRedis();
+        var members = store(redis);
+        String room = "0327101";
+        String uid = "88888101";
+        String scope = RoomRedisKeys.BASE + room + ":kick:" + uid;
+        try (var workers = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var actor = prepareKick(members, room);
+            var guest = new RoomSessionCommand(room, uid, "mobile", "guest-sid", "GUEST", "INCOMPLETE");
+            members.sessionStore.join(room, guest, guest.sessionId(), "68101", null);
+            members.sessionStore.confirm(room, guest, guest.sessionId());
+            var events = Mockito.mock(ApplicationEventPublisher.class);
+            var removal = removalService(members, events);
+            var direct = new java.util.concurrent.LinkedBlockingQueue<String>();
+            var broadcast = new java.util.concurrent.LinkedBlockingQueue<String>();
+            String push = members.presence.pushChannel();
+            redis.getTopic(push).addListener(String.class, (channel, message) -> direct.add(message));
+            redis.getTopic(RoomRedisKeys.channel(push)).addListener(String.class, (channel, message) -> broadcast.add(message));
+            // 两个请求都已拿到相同的目标快照，只有一个可以产生计数和撤权。
+            var barrier = new java.util.concurrent.CyclicBarrier(2);
+            java.util.concurrent.Callable<Boolean> kick = () -> {
+                barrier.await(5, java.util.concurrent.TimeUnit.SECONDS);
+                try {
+                    removal.kick(actor, uid, guest.sessionId());
+                    return true;
+                } catch (BizException ex) {
+                    assertEquals(ErrorCode.TARGET_USER_UNAVAILABLE, ex.errorCode());
+                    return false;
+                }
+            };
+            var first = workers.submit(kick);
+            var second = workers.submit(kick);
+            org.junit.jupiter.api.Assertions.assertNotEquals(first.get(), second.get());
+            assertEquals("1", redis.getBucket(scope + ":count").get());
+            String message = direct.poll(3, java.util.concurrent.TimeUnit.SECONDS);
+            assertTrue(message.startsWith(uid + "|"));
+            var frame = json.readTree(message.substring(uid.length() + 1));
+            assertEquals("ROOM_KICKED", frame.path("eventType").asText());
+            assertEquals(RoomEventType.ROOM_KICKED.name(), frame.path("eventType").asText());
+            assertEquals(room, frame.path("roomNo").asText());
+            assertFalse(frame.has("version"));
+            var data = frame.path("data");
+            assertEquals(2, data.size());
+            assertEquals("guest-sid", data.path("sessionId").asText());
+            int seconds = data.path("retryAfterSeconds").asInt();
+            assertTrue(seconds > 0 && seconds <= 180);
+            assertEquals(seconds, redis.getBucket(scope + ":lock").remainTimeToLive() / 1000.0, 2);
+            var left = json.readTree(broadcast.poll(3, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(RoomEventType.ROOM_MEMBER_LEFT.name(), left.path("eventType").asText());
+            assertEquals(json.readTree("{\"userId\":\"88888101\",\"onlineCount\":1}"), left.path("data"));
+            var event = org.mockito.ArgumentCaptor.forClass(RoomRevocationReady.class);
+            Mockito.verify(events).publishEvent(event.capture());
+            String task = event.getValue().task();
+            assertTrue(task.startsWith("revoke:" + room + ":68101:"));
+            assertTrue(redis.getScoredSortedSet(RoomRedisKeys.BASE + "heartbeat:revoke").contains(task));
+            assertFalse(members.sessionStore.heartbeat(room, uid, "mobile"));
+            assertNull(members.sessionStore.currentRoomNo(uid, "mobile"));
+            assertFalse(members.snapshots.online(room, uid));
+            assertEquals(ErrorCode.ROOM_SESSION_EXPIRED, assertThrows(BizException.class,
+                    () -> members.sessionStore.verify(room, guest)).errorCode());
+            assertNull(redis.getScoredSortedSet(RoomRedisKeys.BASE + room + ":deadlines").getScore(uid));
+        } finally {
+            closeKickRooms(members, scope, room);
+        }
+    }
+
+    /** 逐档核对同房次数、自然日截止时间和管理员免密情况下的准入拒绝。 */
+    @Test
+    @EnabledIfSystemProperty(named = "voice.test.redis.port", matches = "[0-9]+")
+    void kickCooldownUsesBusinessMidnightAndSurvivesNewLogin() {
+        var redis = localRedis();
+        var members = store(redis);
+        String room = "0327102";
+        String uid = "88888102";
+        String scope = RoomRedisKeys.BASE + room + ":kick:" + uid;
+        try {
+            var actor = prepareKick(members, room);
+            var removal = removalService(members, Mockito.mock(ApplicationEventPublisher.class));
+            members.roleCache.cacheAdmins(room, List.of(uid));
+            members.accessCache.cacheAccess(room, "PASSWORD");
+            var count = redis.getBucket(scope + ":count");
+            var lock = redis.getBucket(scope + ":lock");
+            for (int n = 1; n <= 4; n++) {
+                var user = new RoomSessionCommand(room, uid, "login-" + n, "sid-" + n, "REGULAR", "NORMAL");
+                members.sessionStore.join(room, user, user.sessionId(), "6830" + n, null);
+                assertEquals(RoomRole.ADMIN, members.sessionStore.confirm(room, user, user.sessionId()).roomRole());
+                removal.kick(actor, uid, user.sessionId());
+                assertEquals(Integer.toString(n), count.get());
+                long now = members.snapshots.now();
+                var local = java.time.Instant.ofEpochMilli(now).atOffset(java.time.ZoneOffset.ofHours(3));
+                long midnight = local.toLocalDate().plusDays(1).atStartOfDay().toInstant(local.getOffset()).toEpochMilli();
+                assertEquals(midnight - now, count.remainTimeToLive(), 1500);
+                long duration = Math.min(midnight - now, switch (n) {
+                    case 1 -> 180000;
+                    case 2 -> 1800000;
+                    case 3 -> 10800000;
+                    default -> midnight - now;
+                });
+                assertEquals(duration, lock.remainTimeToLive(), 1500);
+                var retry = new RoomSessionCommand(room, uid, "other-device", null, "REGULAR", "NORMAL");
+                var ex = assertThrows(RoomKickException.class,
+                        () -> members.sessionStore.join(room, retry, "retry", "69102", null));
+                assertEquals(ErrorCode.ROOM_KICKED, ex.errorCode());
+                assertEquals(duration / 1000.0, ex.hint().get("retryAfterSeconds"), 2);
+                assertThrows(RoomKickException.class, () -> members.sessionStore.confirm(room, user, user.sessionId()));
+                // 模拟冷却到期再入房，保留计数，不能在重新进房时清零。
+                lock.delete();
+            }
+        } finally {
+            closeKickRooms(members, scope, room);
+        }
+    }
+
+    /** UTC+3 当日只剩一分钟时，各档冷却、单播和重新进房提示都以零点为上限。 */
+    @Test
+    @EnabledIfSystemProperty(named = "voice.test.redis.port", matches = "[0-9]+")
+    void kickAtEndOfDayCapsEveryTierAndNotice() throws Exception {
+        var redis = localRedis();
+        var members = store(redis);
+        String room = "0327105";
+        String uid = "88888105";
+        String scope = RoomRedisKeys.BASE + room + ":kick:" + uid;
+        try {
+            var actor = prepareKick(members, room);
+            String direct = members.presence.pushChannel();
+            var notices = new java.util.concurrent.LinkedBlockingQueue<String>();
+            redis.getTopic(direct).addListener(String.class, (channel, message) -> notices.add(message));
+            // 只替换测试脚本中的 Redis 时钟，保留实际计数、过期和通知逻辑。
+            long late = java.time.OffsetDateTime.parse("2025-12-31T23:59:00+03:00").toEpochSecond();
+            var op = RoomMemberOp.KICK;
+            String script = op.script().replace("call('TIME')", "{" + late + ",0}");
+            for (int n = 1; n <= 4; n++) {
+                enter(members, room, uid);
+                RoomScripts.execute(redis, op.code(), script, RoomRedisKeys.channel(direct), room,
+                        actor.userId(), actor.loginSessionId(), actor.sessionId(), uid, room + uid, direct,
+                        RoomEventType.ROOM_KICKED.name());
+                assertEquals(Integer.toString(n), redis.getBucket(scope + ":count").get());
+                assertEquals(60000, redis.getBucket(scope + ":count").remainTimeToLive(), 1500);
+                assertEquals(60000, redis.getBucket(scope + ":lock").remainTimeToLive(), 1500);
+                String notice = notices.poll(3, java.util.concurrent.TimeUnit.SECONDS);
+                assertEquals(60, json.readTree(notice.substring(uid.length() + 1)).at("/data/retryAfterSeconds").asInt());
+                var denied = assertThrows(RoomKickException.class, () -> enter(members, room, uid));
+                assertEquals(60, denied.hint().get("retryAfterSeconds"), 2);
+                // 仅模拟本档解禁，保留当日次数以覆盖下一档。
+                redis.getBucket(scope + ":lock").delete();
+            }
+        } finally {
+            closeKickRooms(members, scope, room);
+        }
+    }
+
+    /** 迟到操作不能踢掉新会话，冷却期间尝试切回原房不得丢失当前房间或消耗密码次数。 */
+    @Test
+    @EnabledIfSystemProperty(named = "voice.test.redis.port", matches = "[0-9]+")
+    void staleKickAndBlockedSwitchKeepCurrentRoom() {
+        var redis = localRedis();
+        var members = store(redis);
+        String room = "0327103";
+        String other = "0327104";
+        String uid = "88888103";
+        String scope = RoomRedisKeys.BASE + room + ":kick:" + uid;
+        try {
+            var actor = prepareKick(members, room);
+            var events = Mockito.mock(ApplicationEventPublisher.class);
+            var removal = removalService(members, events);
+            var user = new RoomSessionCommand(room, uid, "device", "new", "REGULAR", "NORMAL");
+            members.sessionStore.join(room, user, "new", "68103", null);
+            assertEquals(ErrorCode.TARGET_USER_UNAVAILABLE, assertThrows(BizException.class,
+                    () -> removal.kick(actor, uid, "new")).errorCode());
+            members.sessionStore.confirm(room, user, "new");
+            var stale = new RoomSessionCommand(room, actor.userId(), "device", "old", "REGULAR", "NORMAL");
+            assertEquals(ErrorCode.ROOM_SESSION_EXPIRED, assertThrows(BizException.class,
+                    () -> removal.kick(stale, uid, "new")).errorCode());
+            assertEquals(ErrorCode.TARGET_USER_UNAVAILABLE, assertThrows(BizException.class,
+                    () -> removal.kick(actor, uid, "old")).errorCode());
+            assertEquals("new", members.snapshots.onlineSession(room, uid));
+            // 心跳在准备写入时已失效，即使名单尚未清理，也不能累计一次踢出。
+            var beats = redis.<String>getScoredSortedSet(RoomRedisKeys.HEARTBEAT);
+            double deadline = beats.getScore(uid);
+            beats.add(1, uid);
+            assertEquals(ErrorCode.TARGET_USER_UNAVAILABLE, assertThrows(BizException.class,
+                    () -> removal.kick(actor, uid, "new")).errorCode());
+            beats.add(deadline, uid);
+            assertFalse(redis.getBucket(scope + ":count").isExists());
+            Mockito.verifyNoInteractions(events);
+            removal.kick(actor, uid, "new");
+            members.roleCache.cacheOwner(other, "10000001");
+            members.roleCache.cacheAdmins(other, List.of());
+            members.accessCache.cacheAccess(other, "OPEN");
+            enter(members, other, uid);
+            members.accessCache.cacheAccess(room, "PASSWORD");
+            // 重试按剩余时间提示，不能重新开始三分钟倒计时。
+            redis.getBucket(scope + ":lock").expire(java.time.Duration.ofSeconds(42));
+            var blocked = assertThrows(RoomKickException.class,
+                    () -> members.sessionStore.join(room, user, "retry", "69103", null, "fail"));
+            assertEquals(42, blocked.hint().get("retryAfterSeconds"), 1);
+            assertEquals(ErrorCode.TARGET_USER_UNAVAILABLE, assertThrows(BizException.class,
+                    () -> removal.kick(actor, uid, "new")).errorCode());
+            assertEquals(other + uid, members.snapshots.onlineSession(other, uid));
+            assertEquals("1", redis.getBucket(scope + ":count").get());
+            assertFalse(redis.getBucket(RoomRedisKeys.BASE + room + ":password:" + uid + ":fail").isExists());
+        } finally {
+            closeKickRooms(members, scope, room, other);
+        }
+    }
+
+    /** 释放本用例留下的房主及切房用户，避免影响共享在线房间索引。 */
+    private static void closeKickRooms(Fixture members, String scope, String... rooms) {
+        try {
+            for (String room : rooms) {
+                members.cleanupStore.close(room);
+                members.redis.getKeys().delete(RoomRedisKeys.closed(room));
+            }
+            members.redis.getKeys().delete(scope + ":count", scope + ":lock");
+        } finally {
+            members.redis.shutdown();
+        }
+    }
+
+    /** 建立已确认的房主会话，后续踢出脚本使用同一登录和会话快照。 */
+    private static RoomSessionCommand prepareKick(Fixture members, String room) {
+        String owner = "881" + room.substring(2);
+        members.roleCache.cacheOwner(room, owner);
+        members.roleCache.cacheAdmins(room, List.of());
+        members.accessCache.cacheAccess(room, "OPEN");
+        enter(members, room, owner);
+        return new RoomSessionCommand(room, owner, "device", room + owner, "REGULAR", "NORMAL");
+    }
+
+    /** 强制退房使用真实房间 Redis 和个人频道，撤权由测试捕获。 */
+    private static RoomRemovalService removalService(Fixture members, ApplicationEventPublisher events) {
+        var removal = new RoomRemovalService();
+        ReflectionTestUtils.setField(removal, "redis", members.redis);
+        ReflectionTestUtils.setField(removal, "presence", members.presence);
+        ReflectionTestUtils.setField(removal, "events", events);
+        return removal;
+    }
+
     /** 清理补偿只认原会话。即时撤权携带的任务键必须已经写入 Redis。 */
     @Test
     @EnabledIfSystemProperty(named = "voice.test.redis.port", matches = "[0-9]+")
@@ -585,12 +828,9 @@ class RoomMemberStoreTest {
             members.roleCache.cacheAdmins(number, List.of());
             enter(members, number, user);
             var tasks = Mockito.mock(RoomEventTaskMapper.class);
-            var removal = new RoomRemovalService();
             var events = Mockito.mock(ApplicationEventPublisher.class);
+            var removal = removalService(members, events);
             ReflectionTestUtils.setField(removal, "tasks", tasks);
-            ReflectionTestUtils.setField(removal, "redis", redis);
-            ReflectionTestUtils.setField(removal, "presence", members.presence);
-            ReflectionTestUtils.setField(removal, "events", events);
             ReflectionTestUtils.setField(removal, "worker", new org.springframework.core.task.SyncTaskExecutor());
             Mockito.doAnswer(call -> {
                 call.getArgument(0, RoomEventTaskDO.class).setId(41L);

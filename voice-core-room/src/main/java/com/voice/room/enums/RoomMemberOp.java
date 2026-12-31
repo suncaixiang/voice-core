@@ -14,6 +14,8 @@ public enum RoomMemberOp {
     CONFIRM("confirm"),
     /** 离开指定会话。 */
     LEAVE("leave"),
+    /** 踢出指定在线成员并限制重新进房。 */
+    KICK("kick"),
     /** 清理指定登录关联的房间及待确认申请。 */
     LEAVE_BY_LOGIN_SESSION("leave-by-login-session"),
     /** 广播管理员身份变更。 */

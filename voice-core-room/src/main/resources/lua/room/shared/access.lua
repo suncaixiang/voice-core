@@ -1,5 +1,5 @@
 -- 申请和确认进房共用的准入检查。入口提供 room、uid、login 和初始 role，键名函数来自 context。
--- 校验失败直接结束入口并返回 closed、busy、blacklisted 或 denied。通过后入口可读取会话快照并调用 view() 生成结果。
+-- 校验失败返回拒绝码，踢出冷却附带剩余秒数。通过后入口可读取会话快照并调用 view() 生成结果。
 
 local key = index(uid)
 local p = prefix(room)
@@ -18,6 +18,9 @@ if call('SISMEMBER',blacklist,'ready')==0 then return 'busy' end
 if call('SISMEMBER',blacklist,uid)==1 then return 'blacklisted' end
 -- 只检查房主主动拉黑的方向，不向成员暴露个人拉黑原因。
 if call('SISMEMBER',blacklist,'owner:'..uid)==1 then return 'denied' end
+-- 在申请复用、密码计错和退出原房前拦截，确认时也禁止恢复被踢的会话。
+local cooldown = call('PTTL',p..'kick:'..uid..':lock')
+if cooldown>=0 then return 'kicked:'..math.max(1,math.ceil(cooldown/1000)) end
 -- 管理员集合即使无人也应有 ready 标记。缺少标记表示缓存还未准备好，不能按普通成员放行。
 if not owner or not access or call('SISMEMBER',p..'admins','ready')==0 then return 'busy' end
 -- 只识别公开房和密码房，未知准入方式拒绝进入。

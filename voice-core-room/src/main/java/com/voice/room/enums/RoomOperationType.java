@@ -29,6 +29,8 @@ public enum RoomOperationType {
     ADD_ADMIN,
     /** 解除管理员。 */
     REMOVE_ADMIN,
+    /** 踢出在线成员，保留原有房间角色。 */
+    KICK,
     /** 拉黑。 */
     ADD_BLACKLIST,
     /** 解除拉黑。 */

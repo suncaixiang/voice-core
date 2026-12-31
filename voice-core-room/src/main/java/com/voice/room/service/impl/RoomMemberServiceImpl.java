@@ -4,20 +4,24 @@ import com.voice.common.api.CursorPages;
 import com.voice.common.error.BizException;
 import com.voice.common.error.ErrorCode;
 import com.voice.common.text.CursorCodec;
+import com.voice.room.enums.RoomOperationType;
 import com.voice.room.model.RoomMemberListView;
 import com.voice.room.model.RoomMemberPageView;
 import com.voice.room.model.RoomMemberView;
+import com.voice.room.model.command.RoomSessionCommand;
 import com.voice.room.service.RoomMemberService;
 import jakarta.annotation.Resource;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 
 /**
- * 按游标查询房间在线成员名单。
+ * 查询房间在线成员并按管理权限踢出指定会话。
  *
  * @author scx
  */
@@ -36,6 +40,26 @@ public class RoomMemberServiceImpl implements RoomMemberService {
     /** 成员名单和管理员名单共用的公开资料装配。 */
     @Resource
     private RoomMemberProfiles profiles;
+    /** 在同一把房间行锁下核对双方权限。 */
+    @Resource
+    private RoomAccessPolicy access;
+    /** 房间管理操作记录。 */
+    @Resource
+    private RoomOperationLogService history;
+    /** 清理指定会话并通知客户端退出语音。 */
+    @Resource
+    private RoomRemovalService removals;
+
+    /** 踢出仅影响本次会话和后续准入，保留管理员关系。 */
+    @Override
+    @Transactional(transactionManager = "userTransactionManager")
+    public void kick(RoomSessionCommand operator, String targetUserId) {
+        var room = access.lockManagedRoom(operator);
+        String sid = access.requireKickSession(room, operator.userId(), targetUserId);
+        // 先登记操作，避免日志写入失败时已经退房。脚本拒绝旧会话时事务回滚。
+        history.record(room, operator.userId(), RoomOperationType.KICK, null, Map.of("userId", targetUserId));
+        removals.kick(operator, targetUserId, sid);
+    }
 
     @Override
     public RoomMemberPageView list(String roomNo, String cursor, Integer size) {

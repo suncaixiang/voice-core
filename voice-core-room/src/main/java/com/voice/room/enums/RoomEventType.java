@@ -17,6 +17,8 @@ public enum RoomEventType {
     ROOM_MEMBER_JOINED,
     /** 成员离开房间。 */
     ROOM_MEMBER_LEFT,
+    /** 仅通知被踢出的原会话退出，并提示本房冷却时间。 */
+    ROOM_KICKED,
     /** 任命管理员。 */
     ROOM_ADMIN_ADDED,
     /** 解除管理员。 */

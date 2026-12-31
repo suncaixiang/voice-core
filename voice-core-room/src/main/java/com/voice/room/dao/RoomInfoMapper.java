@@ -93,6 +93,13 @@ public interface RoomInfoMapper extends BaseMapper<RoomInfoDO> {
     @Select("SELECT COUNT(*) FROM room_info WHERE owner_user_id = #{ownerUserId} AND status = 'ACTIVE' FOR UPDATE")
     int countActiveByOwner(@Param("ownerUserId") String ownerUserId);
 
+    /** 有效房间优先于已解散的历史记录，一次读取区分从未建房和已解散。 */
+    @Select("""
+            SELECT * FROM room_info WHERE owner_user_id = #{ownerUserId}
+            ORDER BY CASE WHEN status = 'ACTIVE' THEN 0 ELSE 1 END, id DESC LIMIT 1
+            """)
+    RoomInfoDO getByOwner(@Param("ownerUserId") String ownerUserId);
+
     /** 个人主页 Track 回退到房主当前的有效房间，含运营代建的房间。 */
     @Select("SELECT room_no FROM room_info WHERE owner_user_id = #{userId} AND status = 'ACTIVE' LIMIT 1")
     String getActiveRoomNoByOwner(@Param("userId") String userId);

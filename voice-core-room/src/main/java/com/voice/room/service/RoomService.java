@@ -4,6 +4,7 @@ import com.voice.common.api.OffsetPage;
 import com.voice.common.api.PageResult;
 import com.voice.room.model.RoomAdminQuery;
 import com.voice.room.model.RoomListQuery;
+import com.voice.room.model.RoomOwnership;
 import com.voice.room.model.RoomView;
 import com.voice.room.model.command.CreateRoomCommand;
 
@@ -24,6 +25,9 @@ public interface RoomService {
 
     /** 运营代建允许不传封面，操作人来自后台认证上下文。 */
     RoomView createByAdmin(CreateRoomCommand command, long adminId);
+
+    /** 按当前登录人的用户号查询建房历史和名下有效房间，不依赖进房会话。 */
+    RoomOwnership mine(String ownerUserId);
 
     /** 个人主页 Track 优先返回对方所在房间，其次是名下有效房间，都没有时返回空。 */
     String track(String viewer, String userId);
