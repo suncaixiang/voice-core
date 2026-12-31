@@ -7,6 +7,8 @@ import com.voice.common.error.ErrorCode;
 import com.voice.user.dao.UserAccountMapper;
 import com.voice.user.dao.UserBlacklistMapper;
 import com.voice.user.dao.UserFollowMapper;
+import com.voice.user.dao.UserFriendMapper;
+import com.voice.user.dao.UserMomentMapper;
 import com.voice.user.dao.UserStatisticsMapper;
 import com.voice.user.enums.UserRelationStatus;
 import com.voice.user.model.UserBlacklistChangedEvent;
@@ -59,6 +61,10 @@ class UserBlacklistServiceTest {
     private final UserBlacklistServiceImpl service = new UserBlacklistServiceImpl();
     /** 关注查询。 */
     private UserFollowMapper follows;
+    /** 双向好友及原始游标。 */
+    private UserFriendMapper friends;
+    /** 验证好友动态与名单使用同一份关系。 */
+    private UserMomentMapper moments;
     /** 模拟代理事务。 */
     private TransactionTemplate tx;
 
@@ -77,17 +83,27 @@ class UserBlacklistServiceTest {
         sql.update("INSERT INTO user_account(user_id,account_type,status,nickname) VALUES "
                 + "(?,'REGULAR','NORMAL','Alice'),(?,'REGULAR','NORMAL','Bob'),(?,'GUEST','NORMAL','Guest')", FIRST, SECOND, GUEST);
         sql.update("INSERT INTO user_follow(follower_id,following_id) VALUES (?,?),(?,?)", FIRST, SECOND, SECOND, FIRST);
+        sql.update("UPDATE user_follow SET created = '2026-01-02 10:00:00' WHERE follower_id=?", FIRST);
+        sql.update("UPDATE user_follow SET created = '2026-01-01 10:00:00' WHERE follower_id=?", SECOND);
+        sql.execute("CREATE TABLE user_moment(id BIGINT PRIMARY KEY, user_id CHAR(8), status VARCHAR)");
+        sql.update("INSERT INTO user_moment VALUES (1,?,'COMPLETED'),(2,?,'PENDING'),(3,?,'COMPLETED'),(4,?,'COMPLETED')",
+                SECOND, SECOND, GUEST, SECOND);
+        FriendTestDatabase.migrate(pool);
         var config = new MybatisConfiguration(new Environment("test", new SpringManagedTransactionFactory(), pool));
         config.setMapUnderscoreToCamelCase(true);
-        for (var type : List.of(UserAccountMapper.class, UserFollowMapper.class, UserBlacklistMapper.class, UserStatisticsMapper.class)) {
+        for (var type : List.of(UserAccountMapper.class, UserFollowMapper.class, UserBlacklistMapper.class,
+                UserFriendMapper.class, UserMomentMapper.class, UserStatisticsMapper.class)) {
             config.addMapper(type);
         }
         var session = new SqlSessionTemplate(new MybatisSqlSessionFactoryBuilder().build(config));
         follows = session.getMapper(UserFollowMapper.class);
+        friends = session.getMapper(UserFriendMapper.class);
+        moments = session.getMapper(UserMomentMapper.class);
         ReflectionTestUtils.setField(service, "accounts", session.getMapper(UserAccountMapper.class));
         ReflectionTestUtils.setField(service, "blocks", session.getMapper(UserBlacklistMapper.class));
         ReflectionTestUtils.setField(service, "follows", follows);
-        ReflectionTestUtils.setField(service, "stats", new RelationStatsSupport(session.getMapper(UserStatisticsMapper.class), follows));
+        ReflectionTestUtils.setField(service, "friendships", new FriendshipWriter(friends));
+        ReflectionTestUtils.setField(service, "stats", new RelationStatsSupport(session.getMapper(UserStatisticsMapper.class), follows, friends));
         ReflectionTestUtils.setField(service, "events", events);
         tx = new TransactionTemplate(new JdbcTransactionManager(pool));
     }
@@ -101,6 +117,11 @@ class UserBlacklistServiceTest {
     /** 相反方向并发拉黑只扣一次，重复解除也不能提前恢复。 */
     @Test
     void mutualBlockAndRestore() throws Exception {
+        var original = friends.listFriend(FIRST, "Bob", null, null, 2);
+        assertEquals(2L, original.getFirst().sortFollowId());
+        assertEquals(java.time.LocalDateTime.of(2026, 1, 2, 10, 0), original.getFirst().friendAt());
+        assertEquals(4L, moments.listFriends(FIRST, null, 1).getFirst().getId());
+        assertEquals(1L, moments.listFriends(FIRST, 4L, 1).getFirst().getId());
         try (var pool = Executors.newFixedThreadPool(2)) {
             var a = pool.submit(() -> tx.executeWithoutResult(t -> service.add(FIRST, SECOND)));
             var b = pool.submit(() -> tx.executeWithoutResult(t -> service.add(SECOND, FIRST)));
@@ -110,7 +131,9 @@ class UserBlacklistServiceTest {
         tx.executeWithoutResult(t -> service.add(FIRST, SECOND));
         assertTrue(service.state(FIRST, SECOND).blockedByMe());
         assertEquals(UserRelationStatus.NONE, service.state(FIRST, SECOND).relation());
-        assertTrue(follows.listFriend(FIRST, "Bob", null, null, 2).isEmpty());
+        assertTrue(friends.listFriend(FIRST, "Bob", null, null, 2).isEmpty());
+        assertEquals(0, friends.countByUserId(SECOND));
+        assertTrue(moments.listFriends(FIRST, null, 5).isEmpty());
         assertTrue(follows.listFollowing(FIRST, "0002", null, null, 2).isEmpty());
         assertTrue(follows.listFollower(FIRST, null, null, null, 2).isEmpty());
         assertEquals(0, count("friend_count", FIRST));
@@ -119,6 +142,8 @@ class UserBlacklistServiceTest {
         tx.executeWithoutResult(t -> service.remove(FIRST, SECOND));
         assertFalse(service.state(FIRST, SECOND).blockedByMe());
         assertTrue(service.restricted(FIRST, SECOND));
+        assertEquals(0, friends.countByUserId(FIRST));
+        assertEquals(0, friends.countByUserId(SECOND));
         assertEquals(ErrorCode.INTERACTION_RESTRICTED,
                 assertThrows(BizException.class, () -> service.requireInteraction(FIRST, SECOND)).errorCode());
         sql.update("UPDATE user_statistics SET following_count=5000,friend_count=5000 WHERE user_id=?", FIRST);
@@ -127,7 +152,9 @@ class UserBlacklistServiceTest {
         assertEquals(5001, count("friend_count", FIRST));
         assertEquals(1, count("follower_count", SECOND));
         assertEquals(UserRelationStatus.FRIEND, service.state(FIRST, SECOND).relation());
-        assertEquals(1, follows.listFriend(FIRST, "Bob", null, null, 2).size());
+        assertEquals(original, friends.listFriend(FIRST, "Bob", null, null, 2));
+        assertEquals(1, friends.countByUserId(SECOND));
+        assertEquals(2, moments.listFriends(FIRST, null, 5).size());
         verify(events, times(4)).publishEvent(any(UserBlacklistChangedEvent.class));
     }
 
@@ -135,12 +162,15 @@ class UserBlacklistServiceTest {
     @Test
     void keepsSingleDirection() {
         sql.update("DELETE FROM user_follow WHERE follower_id=?", SECOND);
+        FriendTestDatabase.migrate(pool);
         tx.executeWithoutResult(t -> service.add(SECOND, FIRST));
         assertEquals(0, count("following_count", FIRST));
         assertEquals(0, count("follower_count", SECOND));
         tx.executeWithoutResult(t -> service.remove(SECOND, FIRST));
         assertEquals(UserRelationStatus.FOLLOWING, service.state(FIRST, SECOND).relation());
         assertEquals(0, count("friend_count", FIRST));
+        assertEquals(0, friends.countByUserId(FIRST));
+        assertEquals(0, friends.countByUserId(SECOND));
         assertEquals(1, count("following_count", FIRST));
         assertEquals(1, count("follower_count", SECOND));
     }
@@ -167,6 +197,8 @@ class UserBlacklistServiceTest {
         assertThrows(IllegalStateException.class, () -> tx.executeWithoutResult(t -> service.add(FIRST, SECOND)));
         assertFalse(service.restricted(FIRST, SECOND));
         assertEquals(UserRelationStatus.FRIEND, service.state(FIRST, SECOND).relation());
+        assertEquals(1, friends.countByUserId(FIRST));
+        assertEquals(1, friends.countByUserId(SECOND));
     }
 
     /** 读取固定统计列。 */

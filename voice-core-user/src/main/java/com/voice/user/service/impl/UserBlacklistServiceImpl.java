@@ -40,6 +40,9 @@ public class UserBlacklistServiceImpl implements UserBlacklistService {
     /** 保留原关注时间和方向。 */
     @Resource
     private UserFollowMapper follows;
+    /** 双方最后一次解禁时按原始关注记录恢复好友。 */
+    @Resource
+    private FriendshipWriter friendships;
     /** 有效关系计数。 */
     @Resource
     private RelationStatsSupport stats;
@@ -87,15 +90,21 @@ public class UserBlacklistServiceImpl implements UserBlacklistService {
         }
         int outgoing = sources.contains(actor) ? delta : 0;
         int incoming = sources.contains(peer) ? delta : 0;
-        int friends = sources.size() == 2 ? delta : 0;
-        var first = stats.countsForChange(actor, outgoing, incoming, friends);
-        var second = stats.countsForChange(peer, incoming, outgoing, friends);
+        int friendDelta = sources.size() == 2 ? delta : 0;
+        var first = stats.countsForChange(actor, outgoing, incoming, friendDelta);
+        var second = stats.countsForChange(peer, incoming, outgoing, friendDelta);
         if (follows.changeStatus(actor, peer, before, after) != sources.size()) {
             throw new IllegalStateException("个人拉黑关系变动行数不一致");
         }
+        // 只有两条原关注一起切换才影响好友，单向关注不生成好友记录。
+        if (friendDelta < 0) {
+            friendships.remove(actor, peer);
+        } else if (friendDelta > 0) {
+            friendships.establish(actor, peer);
+        }
         var now = AppClock.now();
-        stats.saveCounts(actor, first, outgoing, incoming, friends, now);
-        stats.saveCounts(peer, second, incoming, outgoing, friends, now);
+        stats.saveCounts(actor, first, outgoing, incoming, friendDelta, now);
+        stats.saveCounts(peer, second, incoming, outgoing, friendDelta, now);
     }
 
     @Override

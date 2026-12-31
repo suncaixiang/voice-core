@@ -52,11 +52,9 @@ public interface UserMomentMapper extends BaseMapper<UserMomentDO> {
     @Select("""
             <script>
             SELECT m.* FROM user_moment m
-            INNER JOIN user_follow mine ON mine.following_id = m.user_id
-            INNER JOIN user_follow peer ON peer.follower_id = m.user_id AND peer.following_id = mine.follower_id
+            INNER JOIN user_friend f ON f.friend_user_id = m.user_id
             INNER JOIN user_account a ON a.user_id = m.user_id AND a.status &lt;&gt; 'CANCELLED'
-            WHERE mine.follower_id = #{userId} AND mine.relation_status = 'ACTIVE'
-              AND peer.relation_status = 'ACTIVE' AND m.status = 'COMPLETED'
+            WHERE f.user_id = #{userId} AND m.status = 'COMPLETED'
             <if test="id != null">AND m.id &lt; #{id}</if>
             ORDER BY m.id DESC LIMIT #{limit}
             </script>

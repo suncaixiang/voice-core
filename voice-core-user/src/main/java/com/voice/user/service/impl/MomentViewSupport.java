@@ -22,6 +22,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * 把动态和评论行转成客户端视图，并补上作者、图片、点赞和能否关注。
@@ -83,7 +84,11 @@ public class MomentViewSupport {
     PageResult<MomentView> pageFriends(String userId, String cursor, Integer size, String viewerStatus) {
         int pageSize = CursorPages.size(size);
         Long id = CursorPages.id(CursorPages.decode(cursor));
-        return momentPage(moments.listFriends(userId, id, CursorPages.fetchSize(pageSize)), pageSize, userId, viewerStatus);
+        var fetched = moments.listFriends(userId, id, CursorPages.fetchSize(pageSize));
+        var page = CursorPages.pageRows(fetched, pageSize);
+        // 名单已在查询时确定，好友动态无需再查两向关注来判断关注按钮。
+        var items = toClient(rows.wrap(page, userId), userId, viewerStatus, author -> UserRelationStatus.FRIEND);
+        return CursorPages.page(fetched.size(), pageSize, page, UserMomentDO::getCreated, UserMomentDO::getId, items);
     }
 
     /**
@@ -144,7 +149,9 @@ public class MomentViewSupport {
      */
     private PageResult<MomentView> momentPage(List<UserMomentDO> fetched, int pageSize, String viewerUserId, String viewerStatus) {
         List<UserMomentDO> page = CursorPages.pageRows(fetched, pageSize);
-        List<MomentView> items = toClient(rows.wrap(page, viewerUserId), viewerUserId, viewerStatus);
+        var loaded = rows.wrap(page, viewerUserId);
+        var statuses = relationsOf(viewerUserId, loaded.authors().keySet());
+        var items = toClient(loaded, viewerUserId, viewerStatus, author -> relationOf(author, statuses));
         // 游标取裁过的本页最后一条，不要用多取的那一条。
         return CursorPages.page(fetched.size(), pageSize, page, UserMomentDO::getCreated, UserMomentDO::getId, items);
     }
@@ -152,12 +159,12 @@ public class MomentViewSupport {
     /**
      * 把一页动态配上是否已赞和能否关注。作者不在或已注销的行丢掉，不把空 userId 交给客户端。
      */
-    private List<MomentView> toClient(MomentRowSupport.MomentRows loaded, String viewerUserId, String viewerStatus) {
+    private List<MomentView> toClient(MomentRowSupport.MomentRows loaded, String viewerUserId, String viewerStatus,
+                                      Function<UserAccountDO, UserRelationStatus> relation) {
         List<UserMomentDO> momentRows = loaded.rows();
         List<Long> ids = momentRows.stream().map(UserMomentDO::getId).toList();
         // 只问当前用户对本页这些 id 赞过没有，不拉他的全部点赞，也不拉每条的点赞用户。
         Set<Long> likedIds = likedIds(viewerUserId, ids);
-        Map<String, UserRelationStatus> statuses = relationsOf(viewerUserId, loaded.authors().keySet());
         List<MomentView> items = new ArrayList<>(momentRows.size());
         for (UserMomentDO row : momentRows) {
             UserAccountDO author = loaded.authors().get(row.getUserId());
@@ -165,7 +172,7 @@ public class MomentViewSupport {
                 continue;
             }
             items.add(MomentViewAssembler.viewOf(row, author, loaded.images().getOrDefault(row.getId(), List.of()),
-                    likedIds.contains(row.getId()), viewerUserId, viewerStatus, relationOf(author, statuses)));
+                    likedIds.contains(row.getId()), viewerUserId, viewerStatus, relation.apply(author)));
         }
         return items;
     }

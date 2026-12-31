@@ -4,13 +4,14 @@ import com.voice.user.dao.UserBlacklistMapper;
 import com.voice.common.text.AppClock;
 import com.voice.user.dao.UserFollowMapper;
 import com.voice.user.dao.UserFollowRecordMapper;
+import com.voice.user.dao.UserFriendMapper;
 import com.voice.user.dao.UserRedDotMapper;
 import java.util.List;
 import java.util.TreeSet;
 import org.springframework.stereotype.Service;
 
 /**
- * 清除注销用户的双向关注、个人红点，按剩余关系校准受影响用户的统计。
+ * 清除注销用户的关注、好友、黑名单和个人红点，按剩余关系校准受影响用户的统计。
  *
  * @author scx
  */
@@ -20,6 +21,8 @@ class UserRelationCleanupService {
     private final UserBlacklistMapper blocks;
     /** 双向关注关系。 */
     private final UserFollowMapper follows;
+    /** 本人名单及对方名单中的本人。 */
+    private final UserFriendMapper friends;
     /** 取关历史。 */
     private final UserFollowRecordMapper records;
     /** 本人红点。 */
@@ -28,10 +31,11 @@ class UserRelationCleanupService {
     private final RelationStatsSupport stats;
 
     /** 注入用户库关系组件。 */
-    UserRelationCleanupService(UserFollowMapper follows, UserFollowRecordMapper records,
+    UserRelationCleanupService(UserFollowMapper follows, UserFriendMapper friends, UserFollowRecordMapper records,
                                UserRedDotMapper dots, RelationStatsSupport stats, UserBlacklistMapper blocks) {
         this.blocks = blocks;
         this.follows = follows;
+        this.friends = friends;
         this.records = records;
         this.dots = dots;
         this.stats = stats;
@@ -56,6 +60,8 @@ class UserRelationCleanupService {
                 throw new IllegalStateException("注销取关流水数量与删除关系数量不一致");
             }
         }
+        // 好友记录不另记取关流水，统计重算前必须先删除两个方向。
+        friends.deleteByUserId(userId);
         blocks.clear(userId);
         dots.deleteByUserId(userId);
         stats.recalculateBatch(ids, now);

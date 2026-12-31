@@ -4,6 +4,9 @@ import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.MybatisSqlSessionFactoryBuilder;
 import com.voice.user.dao.UserAccountMapper;
 import com.voice.user.dao.UserFollowMapper;
+import com.voice.user.dao.UserFriendMapper;
+import com.voice.common.text.CursorCodec;
+import com.voice.user.enums.UserRelationStatus;
 import com.voice.user.enums.RedDotType;
 import com.voice.user.model.RedDotSnapshot;
 import com.voice.user.model.RelationListQuery;
@@ -19,6 +22,7 @@ import org.mybatis.spring.SqlSessionTemplate;
 import org.mybatis.spring.transaction.SpringManagedTransactionFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
 
@@ -49,11 +53,11 @@ class RelationListSearchTest {
     void setup() {
         pool.setJdbcUrl("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL");
         var sql = new JdbcTemplate(pool);
-        sql.execute("CREATE TABLE user_account (user_id CHAR(8) PRIMARY KEY, nickname VARCHAR(64), status VARCHAR(16))");
+        sql.execute("CREATE TABLE user_account (user_id CHAR(8) PRIMARY KEY, nickname VARCHAR(64), status VARCHAR(16), avatar_key VARCHAR)");
         sql.execute("CREATE TABLE user_follow (id BIGINT AUTO_INCREMENT PRIMARY KEY, follower_id CHAR(8),"
                 + " following_id CHAR(8), relation_status VARCHAR(16) DEFAULT 'ACTIVE', created TIMESTAMP DEFAULT '2026-01-01 12:00:00')");
         sql.update("""
-                INSERT INTO user_account VALUES
+                INSERT INTO user_account (user_id, nickname, status) VALUES
                   ('10000001','本人','NORMAL'), ('80123456','Nora','NORMAL'),
                   ('20000002','小雨1234%_星','NORMAL'), ('30000003','清风','NORMAL'),
                   ('40000004','关注1234','NORMAL'), ('50000005','粉丝1234','NORMAL'),
@@ -69,10 +73,13 @@ class RelationListSearchTest {
                   ('10000001','60000006'), ('60000006','10000001'),
                   ('40000004','70000007'), ('70000007','40000004')
                 """);
+        sql.update("UPDATE user_account SET avatar_key='avatar/star' WHERE user_id='20000002'");
+        FriendTestDatabase.migrate(pool);
         var config = new MybatisConfiguration(new Environment("test", new SpringManagedTransactionFactory(), pool));
         config.setMapUnderscoreToCamelCase(true);
         config.addMapper(UserAccountMapper.class);
         config.addMapper(UserFollowMapper.class);
+        config.addMapper(UserFriendMapper.class);
         var session = new SqlSessionTemplate(new MybatisSqlSessionFactoryBuilder().build(config));
         var follows = session.getMapper(UserFollowMapper.class);
         var lists = new RelationListSupport();
@@ -80,6 +87,7 @@ class RelationListSearchTest {
         setField(lists, "follows", follows);
         setField(service, "lists", lists);
         setField(service, "follows", follows);
+        setField(service, "friends", session.getMapper(UserFriendMapper.class));
         var redDots = mock(RedDotService.class);
         when(redDots.get(VIEWER, RedDotType.FRIEND)).thenReturn(RedDotSnapshot.of(RedDotType.FRIEND, 8, 6));
         setField(service, "redDots", redDots);
@@ -129,6 +137,23 @@ class RelationListSearchTest {
         var last = service.listFriend(query);
         assertEquals(List.of("80123456"), ids(last));
         assertNull(last.getPage().nextCursor());
+    }
+
+    /** 旧游标跨版本继续翻页，名单查询不再依赖二次查询账号及双向关注。 */
+    @Test
+    void acceptsLegacyCursorAndReturnsFriendProfile() {
+        var time = LocalDateTime.of(2026, 1, 1, 12, 0);
+        query.setCursor(CursorCodec.encode(time, 8));
+        query.setSize(1);
+        setField(service, "lists", null);
+        var result = service.listFriend(query);
+        assertEquals(List.of("20000002"), ids(result));
+        var item = result.getPage().items().getFirst();
+        assertEquals("小雨1234%_星", item.getNickname());
+        assertEquals("avatar/star", item.getAvatarKey());
+        assertEquals(UserRelationStatus.FRIEND, item.getRelationStatus());
+        assertEquals(time, item.getRelationCreatedAt());
+        assertEquals(CursorCodec.encode(time, 4), result.getPage().nextCursor());
     }
 
     /** 按返回顺序核对实际可见的用户号。 */

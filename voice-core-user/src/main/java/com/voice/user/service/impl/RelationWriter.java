@@ -25,6 +25,8 @@ import java.time.LocalDateTime;
 class RelationWriter {
     /** 单向关注关系。 */
     private final UserFollowMapper follows;
+    /** 互关建立和解除与关注变更同事务。 */
+    private final FriendshipWriter friendships;
     /** 变更流水。 */
     private final UserFollowRecordMapper records;
     /** 双方计数。 */
@@ -40,6 +42,7 @@ class RelationWriter {
 
     /** 关系变更统一维护流水、计数和提交后的通知。 */
     RelationWriter(UserFollowMapper follows,
+                   FriendshipWriter friendships,
                    UserFollowRecordMapper records,
                    RelationStatsSupport stats,
                    UserRelationLimitService limits,
@@ -47,6 +50,7 @@ class RelationWriter {
                    BizOutboxPublisher outbox,
                    ObjectMapper json) {
         this.follows = follows;
+        this.friendships = friendships;
         this.records = records;
         this.stats = stats;
         this.limits = limits;
@@ -75,6 +79,10 @@ class RelationWriter {
         }
         LocalDateTime now = AppClock.now();
         requireChanged(follows.insertEdge(from, to, now));
+        if (mutual) {
+            // 后写入的关注主键已经生成，此时可以确定双方共同的游标。
+            friendships.establish(from, to);
+        }
         saveChange(from, to, FollowRecordType.FOLLOW, source, target, friendDelta, now);
         FollowFrames.notifyFollow(redDots, outbox, json, follower, following, mutual);
     }
@@ -90,6 +98,10 @@ class RelationWriter {
         var target = stats.countsForChange(to, 0, -1L, friendDelta);
         LocalDateTime now = AppClock.now();
         requireChanged(follows.deleteByPair(from, to));
+        if (friendDelta != 0) {
+            // 移除粉丝与主动取关都会让双方失去好友资格，保留另一条关注。
+            friendships.remove(from, to);
+        }
         saveChange(from, to, FollowRecordType.UNFOLLOW, source, target, friendDelta, now);
     }
 

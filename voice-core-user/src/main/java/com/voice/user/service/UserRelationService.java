@@ -100,7 +100,7 @@ public interface UserRelationService {
     Map<String, UserStatisticsView> batchStatistics(Collection<String> userIds);
 
     /**
-     * 用关注表重算三个数量。校准覆盖本身不写红点。
+     * 按有效关注重算关注数和粉丝数，按本人好友名单重算好友数。校准不写红点。
      *
      * @param userId 8 位用户号
      */

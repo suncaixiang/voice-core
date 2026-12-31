@@ -8,12 +8,14 @@ import com.voice.common.text.AppClock;
 import com.voice.common.text.CursorCodec;
 import com.voice.user.dao.UserAccountMapper;
 import com.voice.user.dao.UserFollowMapper;
+import com.voice.user.dao.UserFriendMapper;
 import com.voice.user.dataobject.UserAccountDO;
 import com.voice.user.dataobject.UserFollowDO;
 import com.voice.user.enums.AccountStatus;
 import com.voice.user.enums.AccountType;
 import com.voice.user.enums.RedDotType;
 import com.voice.user.enums.UserRelationStatus;
+import com.voice.user.model.FriendListRow;
 import com.voice.user.model.RedDotSnapshot;
 import com.voice.user.model.RelationListQuery;
 import com.voice.user.model.RelationListResult;
@@ -53,6 +55,9 @@ public class UserRelationServiceImpl implements UserRelationService {
     /** 关注边。 */
     @Resource
     private UserFollowMapper follows;
+    /** 已确认互关的本人好友名单。 */
+    @Resource
+    private UserFriendMapper friends;
 
     /** 关注数、粉丝数、好友数。 */
     @Resource
@@ -194,9 +199,13 @@ public class UserRelationServiceImpl implements UserRelationService {
         RedDotSnapshot snapshot = redDots.get(query.getUserId(), RedDotType.FRIEND);
         CursorCodec.Cursor cursor = CursorPages.decode(query.getCursor());
         int size = CursorPages.size(query.getSize());
-        List<UserFollowDO> rows = follows.listFriend(query.getUserId(), query.getKeyword(),
+        var rows = friends.listFriend(query.getUserId(), query.getKeyword(),
                 CursorPages.time(cursor), CursorPages.id(cursor), CursorPages.fetchSize(size));
-        return paged(query.getUserId(), rows, size, snapshot, UserFollowDO::getFollowingId);
+        // 原好友游标使用两条关注中更大的编号，不能替换成新表自增主键。
+        var page = CursorPages.pageRows(rows, size);
+        var items = page.stream().map(FriendListRow::member).toList();
+        return RelationListResult.of(CursorPages.page(rows.size(), size, page, FriendListRow::friendAt,
+                FriendListRow::sortFollowId, items), snapshot);
     }
 
     /**
@@ -223,7 +232,7 @@ public class UserRelationServiceImpl implements UserRelationService {
     }
 
     /**
-     * 持有账号锁后，按同一份关系边校准三列。
+     * 持有账号锁后，按有效关注和好友名单校准三列。
      */
     @Override
     public void recalculate(String userId) {

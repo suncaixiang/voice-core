@@ -1,34 +1,33 @@
 # 关注、好友、红点与 Outbox
 
-手工脚本 [`relation.sql`](relation.sql)。启动不跑迁移。业务时区 GMT+3。
+新库手工初始化使用 [`relation.sql`](relation.sql)，其中包含删表语句。存量库按[好友表设计与升级](user-friend.md)建表、回填和核验。启动不跑迁移。业务时区 UTC+3。
 
 ## 表
 
 | 表 | 含义 |
 |---|---|
-| `user_follow` | 关注边。`UNIQUE(follower_id, following_id)`。取消关注物理删除。互相关注即好友，不建好友表 |
+| `user_follow` | 每个方向的关注事实。`UNIQUE(follower_id, following_id)`。取关物理删除，拉黑时保留原记录并冻结为 `BLOCKED` |
+| `user_friend` | 双方都是 `ACTIVE` 关注时各有一行。好友名单、好友动态和好友数校准使用该表 |
+| `user_blacklist` | 本人发起的个人拉黑。任意方向存在时冻结双方关注，最后一方解除后恢复 |
 | `user_follow_record` | 关注、取关流水。`record_type` 为 `FOLLOW` / `UNFOLLOW`。数量和红点在同一事务写入 |
 | `user_statistics` | 关注数、粉丝数、好友数。自增 `id` 主键，`user_id` 唯一。注册时插入 0 行 |
 | `user_red_dot` | `UNIQUE(user_id, red_dot_type)`。`latest_version` / `read_version` 默认 0 |
 | `biz_outbox` | 出站帧。同事务写入，提交后发 Redis，失败留 `PENDING` |
 | `user_setting` | 只加 `following_limit`（默认 1000）、`friend_limit`（默认 500） |
 
-历史账号：
-
-```sql
-INSERT IGNORE INTO user_statistics (user_id, following_count, follower_count, friend_count, modified)
-SELECT user_id, 0, 0, 0, CURRENT_TIMESTAMP(3) FROM user_account;
-```
+历史账号缺少统计行时，先核对好友表，再按[校准](#校准)补齐实际数量。已有关系的账号直接填零会影响名额判断。
 
 ## 关注、取关、移除粉丝
 
 客户端字段和错误码见 [`voice-app` 的 relation.md](../../voice-app/voice-app-web/docs/relation.md)。
 
-新关注要求双方都是 `REGULAR` 且状态为 `NORMAL`，锁定双方账号后复核。自己是游客返回 `40316`，封禁返回 `40301`，未完成资料返回 `40310`。目标已注销返回 404，游客、封禁或资料未完成统一返回 `40306`。再校验关注上限；若对方已关注自己则再校验双方好友上限。上限读 `UserSettingService.cached()`。
+新关注要求双方都是 `REGULAR` 且状态为 `NORMAL`，锁定双方账号后复核。自己是游客返回 `40316`，封禁返回 `40301`，未完成资料返回 `40310`。目标已注销返回 404，游客、封禁或资料未完成统一返回 `40306`。校验关注上限，若对方已关注自己则再校验双方好友上限。新增关注通过 `UserRelationLimitService.forFollow()` 读取一次实时配置，展示使用缓存。
 
 已关注：幂等返回，不写流水、不改数量、不写红点、不写 Outbox。
 
-写关系前按 8 位用户号升序 `SELECT ... FOR UPDATE` 锁双方。锁内用读已提交再看边和数量。同一事务插入或删除 `user_follow`，插入 `user_follow_record`，再把双方三列整行写回。对方已有反向边时，好友数随关注加、随取关减。新关注接着写红点和出站帧。没有统计行、或这次扣减会变成负数时，先按 `user_follow` 重算基数再写回。
+写关系前按 8 位用户号升序 `SELECT ... FOR UPDATE` 锁双方。锁内用读已提交再查黑名单、边和数量。同一事务插入或删除 `user_follow`，互关变化时成对增删 `user_friend`，插入 `user_follow_record`，再把双方三列整行写回。新关注接着写红点和出站帧。没有统计行或扣减会变成负数时，先按变更前的有效关注和好友名单重算基数。
+
+首次拉黑时删除双方好友记录，保留被冻结的关注。双方都解除后按原关注记录还原好友时间和顺序，允许超过现行名额。冻结和恢复都不追加关注流水、好友红点或新增关注通知。
 
 取关：删掉边并写 `UNFOLLOW` 流水，再减数量。没有边则成功，不写流水。不产红点、不通知对方。发起者封禁或资料未完成仍可取关；对方已注销仍可删边。
 
@@ -46,15 +45,15 @@ SELECT user_id, 0, 0, 0, CURRENT_TIMESTAMP(3) FROM user_account;
 
 ## 校准
 
-`UserRelationService.recalculate(userId)` 先锁这个 8 位用户号，再用 `user_follow` 重算三列并写回。校准覆盖本身不写红点。锁冲突按关注同一套重试，仍失败返回 `40901`。
+`UserRelationService.recalculate(userId)` 先锁这个 8 位用户号，按 `user_follow` 有效边重算关注数、粉丝数，按 `user_friend.user_id` 统计好友数。校准不写红点，不会重建好友名单。锁冲突按关注同一套重试，仍失败返回 `40901`。
 
-定时按 `user_account.id` 往后扫，每批最多 200。禁止一次加载全表。手工也可按 `relation.sql` 末尾的注释分批跑。
+App 的 `UserRelationRecalcScheduler` 每隔 10 分钟按 `user_account.id` 向后扫一批 100 人，`recalculateBatch` 单次最多 200 人。禁止一次加载全表。名单有差异时先按[好友表修复流程](user-friend.md#修复与回滚)处理。
 
 ## 注销账号
 
 按用户号升序锁定本人及双向关联账号，每批最多 200 人。锁定后重新核对涉及的用户集合，若集合发生变化或出现锁冲突，回滚后重新获取，最多尝试三次。关注、取关、统计校准和注销共用账号行锁。
 
-注销事务为每条被删除的单向关注记录一条 `UNFOLLOW` 流水，互关对应两条。清除本人红点，不更改其他人的红点，不产生新的关注通知。按剩余关系分批重算本人和关联用户的关注数、粉丝数与好友数，最后一条关系被删除时写零。第三方绑定、正式账号 IM 删除待办以及[房间清理](room.md#账号注销)与账号状态共同提交。
+注销事务为每条被删除的单向关注记录一条 `UNFOLLOW` 流水，互关对应两条。清除双方名单中涉及注销人的好友记录和黑名单，清除本人红点，不更改其他人的红点，不产生新的关注通知。按剩余关系分批重算本人和关联用户的关注数、粉丝数与好友数，最后一条关系被删除时写零。第三方绑定、正式账号 IM 删除待办以及[房间清理](room.md#账号注销)与账号状态共同提交。
 
 ## Redis
 

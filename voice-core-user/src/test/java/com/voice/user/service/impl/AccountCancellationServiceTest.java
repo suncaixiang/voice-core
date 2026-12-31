@@ -9,6 +9,7 @@ import com.voice.user.enums.AccountType;
 import com.voice.user.dao.UserAccountMapper;
 import com.voice.user.dao.UserFollowMapper;
 import com.voice.user.dao.UserFollowRecordMapper;
+import com.voice.user.dao.UserFriendMapper;
 import com.voice.user.dao.UserIdentityMapper;
 import com.voice.user.dao.UserRedDotMapper;
 import com.voice.user.dao.UserStatisticsMapper;
@@ -61,7 +62,8 @@ class AccountCancellationServiceTest {
         sql.execute("CREATE TABLE user_im_account(id BIGINT AUTO_INCREMENT PRIMARY KEY, user_id CHAR(8) UNIQUE, "
                 + "im_user_id VARCHAR(32), register_status VARCHAR(16))");
         sql.execute("CREATE TABLE user_blacklist(user_id CHAR(8),target_user_id CHAR(8))");
-        sql.execute("CREATE TABLE user_follow(relation_status VARCHAR(16) DEFAULT 'ACTIVE', follower_id CHAR(8), following_id CHAR(8), PRIMARY KEY(follower_id,following_id))");
+        sql.execute("CREATE TABLE user_follow(id BIGINT AUTO_INCREMENT PRIMARY KEY, created TIMESTAMP DEFAULT CURRENT_TIMESTAMP,"
+                + " relation_status VARCHAR(16) DEFAULT 'ACTIVE', follower_id CHAR(8), following_id CHAR(8), UNIQUE(follower_id,following_id))");
         sql.execute("CREATE TABLE user_follow_record(follower_id CHAR(8), following_id CHAR(8), record_type VARCHAR(16), created TIMESTAMP)");
         sql.execute("CREATE TABLE user_red_dot(user_id CHAR(8))");
         sql.execute("CREATE TABLE user_statistics(user_id CHAR(8) PRIMARY KEY, following_count INT, "
@@ -79,16 +81,19 @@ class AccountCancellationServiceTest {
                   ('10000001','10000004'),('10000004','10000001'),('10000002','10000003'),('10000003','10000002')
                 """);
         sql.update("UPDATE user_follow SET relation_status='BLOCKED' WHERE follower_id='10000004' OR following_id='10000004'");
+        FriendTestDatabase.migrate(pool);
         var config = new MybatisConfiguration(new Environment("test", new SpringManagedTransactionFactory(), pool));
         config.setMapUnderscoreToCamelCase(true);
         for (var type : List.of(UserBlacklistMapper.class, UserAccountMapper.class, UserFollowMapper.class, UserIdentityMapper.class,
-                UserRedDotMapper.class, UserFollowRecordMapper.class, UserStatisticsMapper.class, UserImAccountMapper.class)) {
+                UserRedDotMapper.class, UserFollowRecordMapper.class, UserStatisticsMapper.class, UserImAccountMapper.class,
+                UserFriendMapper.class)) {
             config.addMapper(type);
         }
         var session = new SqlSessionTemplate(new MybatisSqlSessionFactoryBuilder().build(config));
         var follows = session.getMapper(UserFollowMapper.class);
-        var relations = new UserRelationCleanupService(follows, session.getMapper(UserFollowRecordMapper.class),
-                session.getMapper(UserRedDotMapper.class), new RelationStatsSupport(session.getMapper(UserStatisticsMapper.class), follows),
+        var friends = session.getMapper(UserFriendMapper.class);
+        var relations = new UserRelationCleanupService(follows, friends, session.getMapper(UserFollowRecordMapper.class),
+                session.getMapper(UserRedDotMapper.class), new RelationStatsSupport(session.getMapper(UserStatisticsMapper.class), follows, friends),
                 session.getMapper(UserBlacklistMapper.class));
         service = new AccountCancellationService(session.getMapper(UserAccountMapper.class),
                 session.getMapper(UserIdentityMapper.class), session.getMapper(UserImAccountMapper.class),
@@ -130,6 +135,20 @@ class AccountCancellationServiceTest {
                 "SELECT CONCAT(following_count,'/',follower_count,'/',friend_count) FROM user_statistics ORDER BY user_id", String.class));
     }
 
+    /** 冻结关系不回填，注销有效好友则双方名单和数量都归零。 */
+    @Test
+    void removesBothFriendDirectionsOnlyForCancelledAccount() {
+        assertEquals(2, count("SELECT COUNT(*) FROM user_friend"));
+        sql.update("INSERT INTO user_follow(follower_id,following_id) VALUES ('10000002','10000001')");
+        FriendTestDatabase.migrate(pool);
+        assertEquals(4, count("SELECT COUNT(*) FROM user_friend"));
+        service.cancel("10000001", AccountType.REGULAR);
+        assertEquals(0, count("SELECT COUNT(*) FROM user_friend WHERE user_id='10000001' OR friend_user_id='10000001'"));
+        assertEquals(2, count("SELECT COUNT(*) FROM user_friend"));
+        assertEquals(1, count("SELECT friend_count FROM user_statistics WHERE user_id='10000002'"));
+        assertEquals(0, count("SELECT friend_count FROM user_statistics WHERE user_id='10000001'"));
+    }
+
     /** 关注者跨越多个统计批次，最后一批也要保留与其他账号之间的单向关系。 */
     @Test
     void rebuildsCountsAcrossBatches() {
@@ -152,13 +171,16 @@ class AccountCancellationServiceTest {
     /** 房间处理异常必须回滚注销、删除待办、关系及红点。 */
     @Test
     void roomFailureRollsBackEverything() {
+        sql.update("INSERT INTO user_follow(follower_id,following_id) VALUES ('10000002','10000001')");
+        FriendTestDatabase.migrate(pool);
         doThrow(new IllegalStateException()).when(events).publishEvent(new AccountCancelledEvent("10000001"));
         assertThrows(IllegalStateException.class, () -> service.cancel("10000001", AccountType.REGULAR));
         assertEquals(4, count("SELECT COUNT(*) FROM user_account WHERE status='NORMAL'"));
         assertEquals(1, count("SELECT COUNT(*) FROM user_im_account WHERE register_status='REGISTERED'"));
         assertEquals(4, count("SELECT COUNT(*) FROM user_identity"));
         assertEquals(4, count("SELECT COUNT(*) FROM user_red_dot"));
-        assertEquals(6, count("SELECT COUNT(*) FROM user_follow"));
+        assertEquals(7, count("SELECT COUNT(*) FROM user_follow"));
+        assertEquals(4, count("SELECT COUNT(*) FROM user_friend"));
         assertEquals(0, count("SELECT COUNT(*) FROM user_follow_record"));
         assertEquals(99, count("SELECT friend_count FROM user_statistics WHERE user_id='10000001'"));
     }

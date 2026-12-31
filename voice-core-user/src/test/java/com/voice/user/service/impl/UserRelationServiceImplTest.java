@@ -7,6 +7,7 @@ import com.voice.common.error.ErrorCode;
 import com.voice.user.dao.UserAccountMapper;
 import com.voice.user.dao.UserFollowMapper;
 import com.voice.user.dao.UserFollowRecordMapper;
+import com.voice.user.dao.UserFriendMapper;
 import com.voice.user.dao.UserStatisticsMapper;
 import com.voice.user.dataobject.UserAccountDO;
 import com.voice.user.dataobject.UserFollowRecordDO;
@@ -51,9 +52,13 @@ import static org.mockito.Mockito.when;
 
 /**
  * 关系变更的并发控制、幂等、限额及副作用。
+ *
+ * @author scx
  */
 class UserRelationServiceImplTest {
     private final UserFollowMapper follows = mock(UserFollowMapper.class);
+    /** 验证互关的两个方向仅在实际变更时同步一次。 */
+    private final UserFriendMapper friends = mock(UserFriendMapper.class);
     private final UserFollowRecordMapper records = mock(UserFollowRecordMapper.class);
     private final UserStatisticsMapper statistics = mock(UserStatisticsMapper.class);
     private final UserAccountMapper accounts = mock(UserAccountMapper.class);
@@ -69,11 +74,11 @@ class UserRelationServiceImplTest {
     void inject() {
         ReflectionTestUtils.setField(relations, "blacklist", org.mockito.Mockito.mock(com.voice.user.service.UserBlacklistService.class));
         ReflectionTestUtils.setField(relations, "follows", follows);
-        var stats = new RelationStatsSupport(statistics, follows);
+        var stats = new RelationStatsSupport(statistics, follows, friends);
         ReflectionTestUtils.setField(relations, "stats", stats);
         ReflectionTestUtils.setField(relations, "redDots", redDots);
         ReflectionTestUtils.setField(relations, "writer",
-                new RelationWriter(follows, records, stats, provider, redDots, outbox, new ObjectMapper()));
+                new RelationWriter(follows, new FriendshipWriter(friends), records, stats, provider, redDots, outbox, new ObjectMapper()));
         ReflectionTestUtils.setField(relations, "accounts", accounts);
         when(provider.forFollow()).thenReturn(limits);
         ReflectionTestUtils.setField(relations, "lists", new RelationListSupport());
@@ -86,6 +91,8 @@ class UserRelationServiceImplTest {
                 .thenAnswer(invocation -> counts(invocation.getArgument(0), 0, 0L, 0));
         when(statistics.replaceCounts(anyString(), anyInt(), anyLong(), anyInt(), any())).thenReturn(1);
         when(follows.insertEdge(anyString(), anyString(), any())).thenReturn(1);
+        when(friends.insertPair(anyString(), anyString())).thenReturn(2);
+        when(friends.deletePair(anyString(), anyString())).thenReturn(2);
         when(redDots.markUnread(anyString(), any())).thenAnswer(invocation ->
                 RedDotSnapshot.of(invocation.getArgument(1), 1L, 0L));
     }
@@ -164,7 +171,7 @@ class UserRelationServiceImplTest {
         when(statistics.getByUserId("11111111")).thenReturn(null);
         when(follows.countFollowing("11111111")).thenReturn(3);
         when(follows.countFollower("11111111")).thenReturn(9L);
-        when(follows.countFriend("11111111")).thenReturn(1);
+        when(friends.countByUserId("11111111")).thenReturn(1);
 
         relations.follow("11111111", "22222222");
 
@@ -186,6 +193,7 @@ class UserRelationServiceImplTest {
         verify(provider).forFollow();
         verify(limits).assertFriend(1);
         verify(limits).assertTargetFriend(2);
+        verify(friends).insertPair("11111111", "22222222");
         verify(records).insertRecord(argThat(row -> record(row, "11111111", "22222222", FollowRecordType.FOLLOW)));
         verify(statistics).replaceCounts(eq("11111111"), eq(2), eq(4L), eq(2), any());
         verify(statistics).replaceCounts(eq("22222222"), eq(5), eq(8L), eq(3), any());
@@ -203,6 +211,7 @@ class UserRelationServiceImplTest {
         BizException failure = assertThrows(BizException.class, () -> relations.follow("11111111", "22222222"));
 
         assertEquals(ErrorCode.TARGET_FRIEND_LIMIT_REACHED, failure.errorCode());
+        verifyNoInteractions(friends);
         verify(follows, never()).insertEdge(anyString(), anyString(), any());
         verify(statistics, never()).replaceCounts(anyString(), anyInt(), anyLong(), anyInt(), any());
         verifyNoInteractions(records, redDots, outbox);
@@ -385,7 +394,7 @@ class UserRelationServiceImplTest {
         stubAccount(8L, "88888888", AccountStatus.NORMAL);
         when(follows.countFollowing("88888888")).thenReturn(3);
         when(follows.countFollower("88888888")).thenReturn(9L);
-        when(follows.countFriend("88888888")).thenReturn(1);
+        when(friends.countByUserId("88888888")).thenReturn(1);
 
         relations.recalculate("88888888");
 
@@ -467,18 +476,27 @@ class UserRelationServiceImplTest {
             default -> throw new AssertionError(action);
         }
         if (outgoing == nextOut && incoming == nextIn) {
+            verifyNoInteractions(friends);
             verify(follows, never()).insertEdge(anyString(), anyString(), any());
             verify(follows, never()).deleteByPair(anyString(), anyString());
             verifyNoInteractions(records, statistics, redDots, outbox);
             return;
         }
-        int friends = nextOut * nextIn;
-        verify(statistics).replaceCounts(eq(actor), eq(nextOut), eq((long) nextIn), eq(friends), any());
-        verify(statistics).replaceCounts(eq(target), eq(nextIn), eq((long) nextOut), eq(friends), any());
+        int friendCount = nextOut * nextIn;
+        // 只在跨越互关边界时修改好友表，单向变更和重复请求没有好友副作用。
+        if (friendCount > outgoing * incoming) {
+            verify(friends).insertPair(actor, target);
+        } else if (friendCount < outgoing * incoming) {
+            verify(friends).deletePair(nextOut < outgoing ? actor : target, nextOut < outgoing ? target : actor);
+        } else {
+            verifyNoInteractions(friends);
+        }
+        verify(statistics).replaceCounts(eq(actor), eq(nextOut), eq((long) nextIn), eq(friendCount), any());
+        verify(statistics).replaceCounts(eq(target), eq(nextIn), eq((long) nextOut), eq(friendCount), any());
         if (nextOut > outgoing) {
             verify(follows).insertEdge(eq(actor), eq(target), any());
             verify(records).insertRecord(argThat(row -> record(row, actor, target, FollowRecordType.FOLLOW)));
-            verify(redDots, times(friends == 1 ? 4 : 2)).markUnread(anyString(), any());
+            verify(redDots, times(friendCount == 1 ? 4 : 2)).markUnread(anyString(), any());
             verify(outbox).enqueueBatch(eq(actor), argThat(frames -> frames.size() == 2));
             verify(outbox).enqueueBatch(eq(target), argThat(frames -> frames.size() == 3));
         } else {

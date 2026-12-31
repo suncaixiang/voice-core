@@ -169,44 +169,6 @@ public interface UserFollowMapper extends BaseMapper<UserFollowDO> {
                                     @Param("limit") int limit);
 
     /**
-     * 互相关注的好友。按较晚的关注时间和稳定 id 倒序。排除已注销。
-     *
-     * @param userId  当前用户 8 位号
-     * @param keyword 对方用户号或昵称包含的关键词，未搜索时为空
-     * @param created 游标时间。首页为空
-     * @param id      游标稳定 id。首页为空
-     * @param limit   本页条数加 1
-     * @return 好友边，id 为排序用的稳定 id，following_id 为对方
-     */
-    @Select("""
-            <script>
-            SELECT GREATEST(mine.id, peer.id) AS id,
-                   mine.follower_id AS follower_id,
-                   mine.following_id AS following_id,
-                   GREATEST(mine.created, peer.created) AS created
-            FROM user_follow mine
-            INNER JOIN user_follow peer
-              ON peer.follower_id = mine.following_id
-             AND peer.following_id = mine.follower_id
-            INNER JOIN user_account a ON a.user_id = mine.following_id AND a.status &lt;&gt; 'CANCELLED'
-            WHERE mine.follower_id = #{userId} AND mine.relation_status = 'ACTIVE' AND peer.relation_status = 'ACTIVE'
-            """ + PEER_KEYWORD + """
-            <if test="created != null and id != null">
-              AND (GREATEST(mine.created, peer.created) &lt; #{created}
-                   OR (GREATEST(mine.created, peer.created) = #{created}
-                       AND GREATEST(mine.id, peer.id) &lt; #{id}))
-            </if>
-            ORDER BY GREATEST(mine.created, peer.created) DESC, GREATEST(mine.id, peer.id) DESC
-            LIMIT #{limit}
-            </script>
-            """)
-    List<UserFollowDO> listFriend(@Param("userId") String userId,
-                                  @Param("keyword") String keyword,
-                                  @Param("created") LocalDateTime created,
-                                  @Param("id") Long id,
-                                  @Param("limit") int limit);
-
-    /**
      * 关注数。校准用。
      *
      * @param userId 8 位用户号
@@ -223,19 +185,4 @@ public interface UserFollowMapper extends BaseMapper<UserFollowDO> {
      */
     @Select("SELECT COUNT(*) FROM user_follow WHERE following_id = #{userId} AND relation_status = 'ACTIVE'")
     long countFollower(@Param("userId") String userId);
-
-    /**
-     * 互相关注的好友数。校准用。
-     *
-     * @param userId 8 位用户号
-     * @return 好友数
-     */
-    @Select("""
-            SELECT COUNT(*) FROM user_follow mine
-            INNER JOIN user_follow peer
-              ON peer.follower_id = mine.following_id
-             AND peer.following_id = mine.follower_id
-            WHERE mine.follower_id = #{userId} AND mine.relation_status = 'ACTIVE' AND peer.relation_status = 'ACTIVE'
-            """)
-    int countFriend(@Param("userId") String userId);
 }

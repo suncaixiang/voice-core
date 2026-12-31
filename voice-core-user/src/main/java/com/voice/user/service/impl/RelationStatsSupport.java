@@ -1,6 +1,7 @@
 package com.voice.user.service.impl;
 
 import com.voice.user.dao.UserFollowMapper;
+import com.voice.user.dao.UserFriendMapper;
 import com.voice.user.dao.UserStatisticsMapper;
 import com.voice.user.dataobject.UserStatisticsDO;
 import com.voice.user.model.UserStatisticsView;
@@ -34,13 +35,16 @@ final class RelationStatsSupport {
     private final UserStatisticsMapper stats;
     /** 统计行缺失或需要校准时读取的关系边。 */
     private final UserFollowMapper follows;
+    /** 好友数只计算本人视角的有效记录。 */
+    private final UserFriendMapper friends;
 
     /**
      * 注入统计行和关系边查询。
      */
-    RelationStatsSupport(UserStatisticsMapper stats, UserFollowMapper follows) {
+    RelationStatsSupport(UserStatisticsMapper stats, UserFollowMapper follows, UserFriendMapper friends) {
         this.stats = stats;
         this.follows = follows;
+        this.friends = friends;
     }
 
     /**
@@ -102,7 +106,7 @@ final class RelationStatsSupport {
      */
     private UserStatisticsView countEdges(String userId) {
         return UserStatisticsView.counts(follows.countFollowing(userId), follows.countFollower(userId),
-                follows.countFriend(userId));
+                friends.countByUserId(userId));
     }
 
     /**
