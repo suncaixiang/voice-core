@@ -6,6 +6,8 @@ import com.voice.config.dataobject.BannerDO;
 import com.voice.config.model.BannerItem;
 import com.voice.config.model.command.BannerCommand;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -25,18 +27,31 @@ class BannerRulesTest {
     private static final String IMAGE = "admin/20261208/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png";
     private static final LocalDateTime NOW = LocalDateTime.of(2026, 12, 8, 12, 0);
 
-    @Test
-    void externalLinkStoresHttpsAndNoPage() {
+    /** 各展示位都可配置外链，房间页也无需填写内部页面或房间号。 */
+    @ParameterizedTest
+    @CsvSource({"home, HOME", "discover, DISCOVER", "room, ROOM"})
+    void externalLinkStoresHttpsAndNoPage(String placement, String expected) {
         BannerCommand command = base();
+        command.setPlacement(placement);
         command.setJumpType("external");
         command.setJumpTarget(" https://1.1.1.1/a ");
         BannerDO row = BannerRules.normalize(command, id -> {
             throw new AssertionError(id);
         });
-        assertEquals("HOME", row.getPlacement());
+        assertEquals(expected, row.getPlacement());
         assertEquals("EXTERNAL", row.getJumpType());
         assertNull(row.getPageCode());
         assertEquals("https://1.1.1.1/a", row.getJumpTarget());
+    }
+
+    /** 个人主页是内部跳转目标，不能用作展示位置。 */
+    @Test
+    void rejectsUnknownPlacement() {
+        BannerCommand command = base();
+        command.setPlacement("PROFILE");
+        BizException error = reject(command);
+        assertEquals(ErrorCode.BAD_REQUEST, error.errorCode());
+        assertEquals("位置不正确", error.getMessage());
     }
 
     @Test

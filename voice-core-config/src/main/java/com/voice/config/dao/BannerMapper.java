@@ -61,7 +61,7 @@ public interface BannerMapper {
     /**
      * 读出某个位置全部启用的 Banner。时间是否生效由读取方再判断。
      *
-     * @param placement HOME 或 DISCOVER
+     * @param placement 展示位置编码
      * @return 按 sort、主键从小到大
      */
     @Select("""

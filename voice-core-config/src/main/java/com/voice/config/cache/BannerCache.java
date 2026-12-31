@@ -17,7 +17,7 @@ import java.util.List;
  */
 @Component
 public class BannerCache {
-    /** 位置缓存键前缀。后面接 HOME 或 DISCOVER。 */
+    /** 缓存键前缀，按展示位置编码隔离。 */
     private static final String PREFIX = "config:banners:";
     /** 保留 Banner 元素类型及生效时间字段。 */
     private static final TypeReference<List<BannerItem>> LIST = new TypeReference<>() {
@@ -32,7 +32,7 @@ public class BannerCache {
     /**
      * 取出某个位置全部启用的 Banner。没有缓存时从数据库装入。
      *
-     * @param placement HOME 或 DISCOVER
+     * @param placement 展示位置编码
      * @return 按 sort、主键从小到大。没有启用记录时为空列表
      */
     public List<BannerItem> enabled(String placement) {
@@ -42,7 +42,7 @@ public class BannerCache {
     /**
      * 这个位置的 Banner 已经改过，丢掉缓存。下一次读取再装入。
      *
-     * @param placement HOME 或 DISCOVER
+     * @param placement 展示位置编码
      */
     public void clear(String placement) {
         cache.clear(key(placement));
@@ -51,7 +51,7 @@ public class BannerCache {
     /**
      * 缓存键。只接受已经校验过的位置名。
      *
-     * @param placement HOME 或 DISCOVER
+     * @param placement 展示位置编码
      * @return Redis 键
      */
     static String key(String placement) {

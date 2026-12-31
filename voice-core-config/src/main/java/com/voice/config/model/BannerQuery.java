@@ -9,7 +9,7 @@ import lombok.Data;
  */
 @Data
 public class BannerQuery {
-    /** HOME 或 DISCOVER。空表示不限。 */
+    /** 展示位置编码。空表示不限。 */
     private String placement;
     /** 1 启用，0 停用。空表示不限。 */
     private Integer enabled;

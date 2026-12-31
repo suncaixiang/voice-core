@@ -21,7 +21,7 @@ public class BannerDO extends AbstractObject {
     /** 主键。 */
     @TableId(type = IdType.AUTO)
     private Long id;
-    /** 位置，HOME 或 DISCOVER。 */
+    /** 展示位置编码。 */
     private String placement;
     /** 后台列表辨认用的标题。客户端不返回。 */
     private String title;

@@ -50,7 +50,7 @@ public interface BannerService {
     /**
      * 某个位置当前生效的 Banner。先读缓存，再按 GMT+3 滤掉还没开始或已经结束的记录。
      *
-     * @param placement HOME 或 DISCOVER
+     * @param placement 展示位置编码，见 {@link com.voice.config.enums.BannerPlacement}
      * @return 按 sort、主键从小到大
      */
     List<BannerItem> effective(String placement);

@@ -130,7 +130,7 @@ public class BannerServiceImpl implements BannerService {
     }
 
     /**
-     * 空位置表示不筛选。有值时必须是首页或发现页。
+     * 空位置表示不筛选。有值时按展示位置枚举校验。
      */
     private static String placementFilter(String placement) {
         // 不传位置表示后台看全部位置。

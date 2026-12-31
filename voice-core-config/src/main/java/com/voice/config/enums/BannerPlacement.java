@@ -9,7 +9,9 @@ public enum BannerPlacement {
     /** 首页。 */
     HOME,
     /** 发现页。 */
-    DISCOVER;
+    DISCOVER,
+    /** 所有房间共用的房间页。 */
+    ROOM;
 
     /**
      * 按名称解析位置，不区分大小写。

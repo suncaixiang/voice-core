@@ -1,7 +1,7 @@
 -- Banner。手工在 voice 库执行。启动时不建表。
 CREATE TABLE IF NOT EXISTS banner (
   id           BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
-  placement    VARCHAR(16)  NOT NULL COMMENT 'HOME首页、DISCOVER发现页。一条只属于一个位置',
+  placement    VARCHAR(16)  NOT NULL COMMENT 'HOME首页、DISCOVER发现页、ROOM房间页。一条只属于一个位置',
   title        VARCHAR(64)  NOT NULL COMMENT '后台列表辨认用，客户端不返回',
   image_key    VARCHAR(128) NOT NULL COMMENT 'Banner图对象键',
   jump_type    VARCHAR(16)  NOT NULL COMMENT 'INTERNAL内部页面、EMBEDDED_H5内嵌H5、EXTERNAL外链',

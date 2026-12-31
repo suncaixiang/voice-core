@@ -80,7 +80,8 @@ class ConfigCacheRedisTest {
     void disconnect() {
         try {
             if (redis != null && !redis.isShutdown()) {
-                redis.getKeys().delete(CountryCache.KEY, BannerCache.key("HOME"), SensitiveWordCache.KEY,
+                redis.getKeys().delete(CountryCache.KEY, BannerCache.key("HOME"), BannerCache.key("ROOM"),
+                        SensitiveWordCache.KEY,
                         SensitiveWordCache.KEY + ":version", SensitiveWordCache.KEY + ":v1",
                         UserSettingCache.KEY, UserSettingCache.KEY + ":version", UserSettingCache.KEY + ":v1");
             }
@@ -129,8 +130,12 @@ class ConfigCacheRedisTest {
         banner.setJumpTarget("0123456");
         var mapper = context.getBean(BannerMapper.class);
         when(mapper.listEnabled("HOME")).thenReturn(List.of(banner));
+        when(mapper.listEnabled("ROOM")).thenReturn(List.of());
         var cache = context.getBean(BannerCache.class);
         List<BannerItem> first = cache.enabled("HOME");
+        // 房间页尚未配置时应返回空列表，不能复用首页的缓存。
+        assertTrue(cache.enabled("ROOM").isEmpty());
+        verify(mapper).listEnabled("ROOM");
         BannerItem hit = cache.enabled("HOME").getFirst();
         assertEquals(banner.getStartAt(), hit.getStartAt());
         assertEquals("0123456", hit.getJumpTarget());
