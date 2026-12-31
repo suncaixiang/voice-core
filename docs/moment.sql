@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS user_moment (
   content          VARCHAR(8000) NULL COMMENT '正文，屏蔽词替换后保存，可空',
   image_count      TINYINT       NOT NULL DEFAULT 0 COMMENT '图片张数，0到9',
   like_count       INT           NOT NULL DEFAULT 0 COMMENT '点赞数，非负',
-  comment_count    INT           NOT NULL DEFAULT 0 COMMENT '未删除的一级评论数，不含回复，非负',
+  comment_count    INT           NOT NULL DEFAULT 0 COMMENT '未删除的一级评论及所有回复的总数，非负',
   status           VARCHAR(16)   NOT NULL COMMENT 'PENDING上传中、COMPLETED发布成功、FAILED上传失败、DELETED已删除',
   deleted_at       DATETIME      NULL COMMENT '删除时间，UTC+3。未删为空',
   deleted_by_type  VARCHAR(16)   NULL COMMENT 'ACCOUNT作者自删、ADMIN运营删。未删为空',

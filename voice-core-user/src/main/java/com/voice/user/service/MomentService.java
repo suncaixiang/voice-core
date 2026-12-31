@@ -106,7 +106,7 @@ public interface MomentService {
     PageResult<MomentLikeView> likes(long momentId, String cursor, Integer size);
 
     /**
-     * 发表评论或回复。回复挂在一级评论下，不再嵌套。评论数只计一级。
+     * 发表评论或回复。回复统一挂在一级评论下，每条评论和回复均计入动态评论总数。
      *
      * @param command 评论人、动态、正文和被回复的评论
      */

@@ -38,7 +38,7 @@ class MomentCommentWriter {
     /** 评论内容过滤。 */
     @Resource
     private SensitiveWordService sensitiveWords;
-    /** 动态帖。用来改一级评论数。 */
+    /** 动态帖。评论和回复共用同一总数。 */
     @Resource
     private UserMomentMapper moments;
     /** 评论。 */
@@ -142,19 +142,22 @@ class MomentCommentWriter {
     /** 删除顺序统一为动态、根评论、目标回复，两个入口共用相同事务规则。 */
     void softDelete(UserMomentCommentDO target, String operatorId, MomentCommentDeleteRole role) {
         long momentId = target.getMomentId();
-        if (target.getParentId() == null) {
-            // 一级计数需要写动态，不能先取共享锁再升级。
-            moments.lockForUpdate(momentId);
-        } else {
-            moments.share(momentId);
+        // 删除回复也要更新动态计数，直接取得写锁，避免并发删除时升级共享锁。
+        moments.lockForUpdate(momentId);
+        if (target.getParentId() != null) {
             commentMapper.share(momentId, target.getParentId());
         }
         LocalDateTime now = AppClock.now();
-        int changed = commentMapper.markDeleted(momentId, target.getId(), now, role.name(), operatorId);
-        if (changed == 1 && target.getParentId() == null) {
-            commentMapper.deleteReplies(momentId, target.getId(), now, role.name(), operatorId);
-            moments.decrementCommentCount(momentId);
+        int removed = commentMapper.markDeleted(momentId, target.getId(), now, role.name(), operatorId);
+        // 重复请求或此前已随一级评论删除的回复，不能再次扣数。
+        if (removed == 0) {
+            return;
         }
+        if (target.getParentId() == null) {
+            // 只累计这次由正常变为已删除的回复，跳过已单独删除的回复。
+            removed += commentMapper.deleteReplies(momentId, target.getId(), now, role.name(), operatorId);
+        }
+        MomentChecks.countChanged(moments.decrementCommentCount(momentId, removed));
     }
 
     /**
@@ -165,9 +168,8 @@ class MomentCommentWriter {
         UserAccountDO author = MomentChecks.requireOperator(accounts.getByUserId(command.getUserId()));
         String content = sensitiveWords.mask(MomentTexts.comment(command.getContent()));
         var clicked = lockParticipants(command);
-        // 一级评论会改变计数。回复只需保护动态状态，允许多个线程并发回复。
-        UserMomentDO moment = command.getParentId() == null ? moments.lockForUpdate(command.getMomentId())
-                : moments.share(command.getMomentId());
+        // 所有评论都会更新同一条动态的总数，先锁动态，再复核一级评论和实际回复目标。
+        UserMomentDO moment = moments.lockForUpdate(command.getMomentId());
         if (moment == null || !MomentStatus.COMPLETED.matches(moment.getStatus())) {
             throw new BizException(ErrorCode.NOT_FOUND, "动态不存在");
         }
@@ -182,10 +184,7 @@ class MomentCommentWriter {
         row.setStatus(MomentCommentStatus.NORMAL.name());
         row.setCreated(now);
         commentMapper.insert(row);
-        // 动态上的评论数只统计一级。回复不改这个数字。
-        if (hang.getParentId() == null) {
-            MomentChecks.countChanged(moments.incrementCommentCount(moment.getId()));
-        }
+        MomentChecks.countChanged(moments.incrementCommentCount(moment.getId()));
     }
 
     /**

@@ -29,7 +29,7 @@ public class MomentView extends AbstractObject {
     private List<MomentImageView> images;
     /** 点赞数。 */
     private Integer likeCount;
-    /** 未删除的一级评论数，不含回复。 */
+    /** 未删除的一级评论及所有回复的总数。 */
     private Integer commentCount;
     /** 当前用户是否已赞。匿名为 false。 */
     private Boolean liked;

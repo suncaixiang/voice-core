@@ -86,17 +86,13 @@ public interface UserMomentMapper extends BaseMapper<UserMomentDO> {
     @Update("UPDATE user_moment SET like_count=like_count-1 WHERE id=#{id} AND status='COMPLETED' AND like_count>0")
     int decrementLikeCount(@Param("id") long id);
 
-    /** 写一级评论前已持有动态写锁。 */
+    /** 每新增一条评论或回复，已发布动态的评论总数加一。 */
     @Update("UPDATE user_moment SET comment_count=comment_count+1 WHERE id=#{id} AND status='COMPLETED'")
     int incrementCommentCount(@Param("id") long id);
 
-    /** 删除根评论成功后只减一次。 */
-    @Update("UPDATE user_moment SET comment_count=comment_count-1 WHERE id=#{id} AND comment_count>0")
-    int decrementCommentCount(@Param("id") long id);
-
-    /** 回复只依赖动态仍可见，共享锁允许不同评论同时回复。 */
-    @Select("SELECT * FROM user_moment WHERE id=#{id} FOR SHARE")
-    UserMomentDO share(@Param("id") long id);
+    /** 按本次实际删除的评论和回复数扣减，历史计数偏小时也不能扣成负数。 */
+    @Update("UPDATE user_moment SET comment_count=GREATEST(0, comment_count-#{removed}) WHERE id=#{id}")
+    int decrementCommentCount(@Param("id") long id, @Param("removed") int removed);
 
     /** 更新计数或图片结论前直接取得动态写锁。 */
     @Select("SELECT * FROM user_moment WHERE id=#{id} FOR UPDATE")

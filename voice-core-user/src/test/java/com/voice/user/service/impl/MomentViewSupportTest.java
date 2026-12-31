@@ -81,12 +81,14 @@ class MomentViewSupportTest {
         var row = new UserMomentDO();
         row.setId(42L);
         row.setUserId("2");
+        row.setCommentCount(3);
         when(mapper.listFriends("01234567", null, 21)).thenReturn(List.of(row));
         when(rows.wrap(List.of(row), "01234567")).thenReturn(new MomentRowSupport.MomentRows(
                 List.of(row), Map.of("2", author(2L, AccountStatus.NORMAL)), Map.of(), 0, 0, 1));
         when(likes.listLikedMomentIds("01234567", List.of(42L))).thenReturn(List.of(42L));
 
         var item = views.pageFriends("01234567", null, null, "NORMAL").items().getFirst();
+        assertEquals(3, item.getCommentCount());
         assertFalse(item.getFollowable());
         assertTrue(item.getLiked());
         verifyNoInteractions(relations);

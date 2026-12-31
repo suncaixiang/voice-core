@@ -29,7 +29,7 @@ public class UserMomentDO extends AbstractObject {
     private Integer imageCount;
     /** 点赞数。 */
     private Integer likeCount;
-    /** 未删除的一级评论数，不含回复。 */
+    /** 未删除的一级评论及所有回复的总数。 */
     private Integer commentCount;
     /** 帖级状态。 */
     private String status;
