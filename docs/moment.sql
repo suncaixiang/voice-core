@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS user_moment_like (
   created    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '点赞时间，UTC+3',
   PRIMARY KEY (id),
   UNIQUE KEY uk_moment_user (moment_id, user_id),
+  KEY idx_moment_id (moment_id, id),
   KEY idx_user_id (user_id, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT '动态点赞。同一用户对一条动态最多一赞';
 
